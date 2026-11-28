@@ -9,8 +9,8 @@ interface VpsDeployViewProps {
 
 export function VpsDeployView({ lang }: VpsDeployViewProps) {
   const t = translations[lang].deploy;
-  const [sourceMode, setSourceMode] = useState<'direct' | 'github'>('direct');
-  const [repoSlug, setRepoSlug] = useState('YOUR_USER/amnezia-panel');
+  const [sourceMode, setSourceMode] = useState<'direct' | 'github'>('github');
+  const [repoSlug, setRepoSlug] = useState('Satanpapa/Amnezia-Panel_Redux');
   const [branch, setBranch] = useState('main');
   const [files, setFiles] = useState<Record<string, string>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -30,10 +30,13 @@ export function VpsDeployView({ lang }: VpsDeployViewProps) {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-panel.example';
   const cleanSlug =
     repoSlug.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').trim() ||
-    'YOUR_USER/amnezia-panel';
+    'Satanpapa/Amnezia-Panel_Redux';
 
   const directOneLiner = `bash <(curl -Ls ${origin}/install.sh)`;
-  const githubOneLiner = `AMNEZIA_PANEL_REPO="https://github.com/${cleanSlug}.git" bash <(curl -Ls https://raw.githubusercontent.com/${cleanSlug}/${branch}/install.sh)`;
+  const githubOneLiner =
+    cleanSlug === 'Satanpapa/Amnezia-Panel_Redux' && branch === 'main'
+      ? `bash <(curl -Ls https://raw.githubusercontent.com/Satanpapa/Amnezia-Panel_Redux/main/install.sh)`
+      : `AMNEZIA_PANEL_REPO="https://github.com/${cleanSlug}.git" AMNEZIA_PANEL_BRANCH="${branch}" bash <(curl -Ls https://raw.githubusercontent.com/${cleanSlug}/${branch}/install.sh)`;
   const activeCommand = sourceMode === 'direct' ? directOneLiner : githubOneLiner;
 
   const copyText = async (key: string, value: string) => {

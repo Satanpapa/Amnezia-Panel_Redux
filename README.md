@@ -4,16 +4,16 @@ Self-hosted control plane for **Amnezia VPN** (**AmneziaWG 1.5 / 2.0 / 3.x**, **
 
 ## One-Command VPS Install (3x-ui style)
 
-From a running panel instance (zero GitHub setup required):
+From GitHub (`Satanpapa/Amnezia-Panel_Redux`):
+
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/Satanpapa/Amnezia-Panel_Redux/main/install.sh)
+```
+
+Or directly from a running panel instance:
 
 ```bash
 bash <(curl -Ls https://<YOUR_PANEL_URL>/install.sh)
-```
-
-From your GitHub repository:
-
-```bash
-AMNEZIA_PANEL_REPO="https://github.com/<YOUR_USER>/<YOUR_REPO>.git" bash <(curl -Ls https://raw.githubusercontent.com/<YOUR_USER>/<YOUR_REPO>/main/install.sh)
 ```
 
 Manage the installed server anytime via the interactive CLI menu:

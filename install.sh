@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Amnezia Panel — One-Command Self-Hosted VPS Installer (3x-ui style)
+# Usage (from GitHub):        bash <(curl -Ls https://raw.githubusercontent.com/Satanpapa/Amnezia-Panel_Redux/main/install.sh)
 # Usage (direct from panel):  bash <(curl -Ls https://<YOUR_PANEL_URL>/install.sh)
-# Usage (from GitHub repo):   AMNEZIA_PANEL_REPO="https://github.com/<USER>/<REPO>.git" bash <(curl -Ls https://raw.githubusercontent.com/<USER>/<REPO>/main/install.sh)
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -13,6 +13,7 @@ NC='\033[0m'
 
 INSTALL_DIR="/opt/amnezia-panel"
 PANEL_BUNDLE_URL="${PANEL_BUNDLE_URL:-}"
+DEFAULT_REPO_URL="https://github.com/Satanpapa/Amnezia-Panel_Redux.git"
 REPO_URL="${AMNEZIA_PANEL_REPO:-}"
 BRANCH="${AMNEZIA_PANEL_BRANCH:-main}"
 PANEL_PORT="${PANEL_PORT:-3000}"
@@ -142,12 +143,21 @@ fi
 mkdir -p "${INSTALL_DIR}"
 
 if [[ -n "${REPO_URL}" ]]; then
+  CLONE_URL="${REPO_URL}"
+elif [[ -z "${PANEL_BUNDLE_URL}" && ! ( -f "./Dockerfile" && -f "./server.ts" && -f "./package.json" ) ]]; then
+  CLONE_URL="${DEFAULT_REPO_URL}"
+else
+  CLONE_URL=""
+fi
+
+if [[ -n "${CLONE_URL}" ]]; then
   if [[ -d "${INSTALL_DIR}/.git" ]]; then
     log_info "Updating repository in ${INSTALL_DIR}..."
+    git -C "${INSTALL_DIR}" remote set-url origin "${CLONE_URL}" || true
     git -C "${INSTALL_DIR}" fetch origin "${BRANCH}"
     git -C "${INSTALL_DIR}" reset --hard "origin/${BRANCH}"
   else
-    log_info "Cloning ${REPO_URL} (${BRANCH}) into ${INSTALL_DIR}..."
+    log_info "Cloning ${CLONE_URL} (${BRANCH}) into ${INSTALL_DIR}..."
     # Preserve existing data and .env if upgrading
     TMP_BACKUP=""
     if [[ -d "${INSTALL_DIR}/data" || -f "${INSTALL_DIR}/.env" ]]; then
@@ -156,7 +166,7 @@ if [[ -n "${REPO_URL}" ]]; then
       [[ -f "${INSTALL_DIR}/.env" ]] && cp -a "${INSTALL_DIR}/.env" "${TMP_BACKUP}/.env"
     fi
     rm -rf "${INSTALL_DIR}"
-    git clone --depth 1 --branch "${BRANCH}" "${REPO_URL}" "${INSTALL_DIR}"
+    git clone --depth 1 --branch "${BRANCH}" "${CLONE_URL}" "${INSTALL_DIR}"
     if [[ -n "${TMP_BACKUP}" ]]; then
       [[ -d "${TMP_BACKUP}/data" ]] && cp -a "${TMP_BACKUP}/data" "${INSTALL_DIR}/data"
       [[ -f "${TMP_BACKUP}/.env" ]] && cp -a "${TMP_BACKUP}/.env" "${INSTALL_DIR}/.env"
@@ -174,7 +184,7 @@ elif [[ -f "./Dockerfile" && -f "./server.ts" && -f "./package.json" ]]; then
   log_info "Installing from current local workspace into ${INSTALL_DIR}..."
   tar --exclude='node_modules' --exclude='data' --exclude='.git' --exclude='dist' --exclude='.env' -cf - . | tar -xf - -C "${INSTALL_DIR}"
 else
-  log_err "No source configured. Run via: bash <(curl -Ls https://<YOUR_PANEL_URL>/install.sh) or set AMNEZIA_PANEL_REPO."
+  log_err "No source configured. Run via: bash <(curl -Ls https://raw.githubusercontent.com/Satanpapa/Amnezia-Panel_Redux/main/install.sh)"
 fi
 
 mkdir -p "${INSTALL_DIR}/data"
