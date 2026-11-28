@@ -156,10 +156,24 @@ install_docker
 PUBLIC_IP=$(detect_public_ip)
 
 # 1. Interactive 3x-ui-style configuration (optional)
+CUSTOMIZED=0
+if [[ -f "${INSTALL_DIR}/.env" ]]; then
+  PANEL_PORT=$(grep -E '^PORT=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_PORT}")
+  PANEL_BASE_PATH=$(grep -E '^PANEL_BASE_PATH=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_BASE_PATH}")
+  PUBLIC_IP=$(grep -E '^PANEL_PUBLIC_HOST=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PUBLIC_IP}")
+  PANEL_ADMIN_USER=$(grep -E '^PANEL_ADMIN_USER=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_ADMIN_USER}")
+  PANEL_ADMIN_PASSWORD=$(grep -E '^PANEL_ADMIN_PASSWORD=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || true)
+  EXISTING_SECRET=$(grep -E '^PANEL_SESSION_SECRET=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || true)
+  PANEL_PORT="${PANEL_PORT:-3000}"
+  PANEL_BASE_PATH="${PANEL_BASE_PATH:-/}"
+  PANEL_ADMIN_USER="${PANEL_ADMIN_USER:-admin}"
+fi
+
 if [[ -r /dev/tty && "${NONINTERACTIVE}" != "1" ]]; then
   echo ""
   prompt_tty "Customize panel port, base path, and admin credentials? [y/N]: " customize
   if [[ "${customize}" =~ ^[Yy]$ ]]; then
+    CUSTOMIZED=1
     prompt_tty "  Panel port [default: ${PANEL_PORT}]: " input_port
     if [[ -n "${input_port}" ]]; then
       if [[ "${input_port}" =~ ^[0-9]+$ ]] && (( input_port >= 1 && input_port <= 65535 )); then
@@ -179,7 +193,11 @@ if [[ -r /dev/tty && "${NONINTERACTIVE}" != "1" ]]; then
     [[ -n "${input_user}" ]] && PANEL_ADMIN_USER="${input_user}"
 
     prompt_tty "  Admin password (leave blank to claim via web UI): " input_pass 1
-    [[ -n "${input_pass}" ]] && PANEL_ADMIN_PASSWORD="${input_pass}"
+    if [[ -n "${input_pass}" ]]; then
+      PANEL_ADMIN_PASSWORD="${input_pass}"
+    else
+      PANEL_ADMIN_PASSWORD=""
+    fi
 
     prompt_tty "  Public IP or domain [default: ${PUBLIC_IP}]: " input_host
     [[ -n "${input_host}" ]] && PUBLIC_IP="${input_host}"
@@ -235,9 +253,9 @@ fi
 
 mkdir -p "${INSTALL_DIR}/data"
 
-# 3. Generate or load .env safely
-if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
-  SESSION_SECRET=$(openssl rand -hex 32)
+# 3. Generate or update .env safely
+if [[ ! -f "${INSTALL_DIR}/.env" || "${CUSTOMIZED}" == "1" ]]; then
+  SESSION_SECRET="${EXISTING_SECRET:-$(openssl rand -hex 32)}"
   {
     printf 'PORT=%s\n' "${PANEL_PORT}"
     printf 'PANEL_ADMIN_USER=%s\n' "${PANEL_ADMIN_USER}"
@@ -248,15 +266,10 @@ if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
     printf 'PANEL_DATA_DIR=/app/data\n'
   } > "${INSTALL_DIR}/.env"
   chmod 600 "${INSTALL_DIR}/.env"
-  log_ok "Generated ${INSTALL_DIR}/.env"
+  log_ok "Saved ${INSTALL_DIR}/.env (port ${PANEL_PORT}, path ${PANEL_BASE_PATH})"
 else
   log_info "Keeping existing ${INSTALL_DIR}/.env configuration."
   chmod 600 "${INSTALL_DIR}/.env"
-  PANEL_PORT=$(grep -E '^PORT=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_PORT}")
-  PANEL_BASE_PATH=$(grep -E '^PANEL_BASE_PATH=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_BASE_PATH}")
-  PUBLIC_IP=$(grep -E '^PANEL_PUBLIC_HOST=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PUBLIC_IP}")
-  PANEL_ADMIN_USER=$(grep -E '^PANEL_ADMIN_USER=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_ADMIN_USER}")
-  PANEL_ADMIN_PASSWORD=$(grep -E '^PANEL_ADMIN_PASSWORD=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || true)
 fi
 
 # 4. Install CLI tool (amnezia-panel)

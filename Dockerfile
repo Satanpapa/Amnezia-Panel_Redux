@@ -20,7 +20,7 @@ COPY --from=rust-builder /build/agent-rust/target/release/amnezia-agent /usr/loc
 RUN chmod +x /usr/local/bin/amnezia-agent
 
 COPY package.json package-lock.json* ./
-RUN npm ci || npm install
+RUN npm install --legacy-peer-deps
 
 COPY . .
 RUN mkdir -p public/wasm
