@@ -378,6 +378,34 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
+  app.use((req, res, next) => {
+    const db = loadDatabase(runtimeMode);
+    const rawBase = (process.env.PANEL_BASE_PATH?.trim() || db.settings.panelBasePath || '/').trim();
+    const stripped = rawBase.replace(/^\/+|\/+$/g, '');
+    const cleanBase = stripped ? `/${stripped}` : '';
+    if (!cleanBase) {
+      next();
+      return;
+    }
+
+    if (process.env.NODE_ENV === 'production' && req.path === '/' && req.method === 'GET') {
+      res.status(404).type('text/plain').send('Not Found');
+      return;
+    }
+
+    if (req.path === cleanBase) {
+      const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+      res.redirect(302, `${cleanBase}/${qs}`);
+      return;
+    }
+
+    if (req.url.startsWith(`${cleanBase}/`) || req.url.startsWith(`${cleanBase}?`)) {
+      req.url = req.url.slice(cleanBase.length) || '/';
+    }
+
+    next();
+  });
+
   const requireAuth = (req: Request, res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
     if (!header || !header.startsWith('Bearer ')) {

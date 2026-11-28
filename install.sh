@@ -70,6 +70,26 @@ install_packages() {
   fi
 }
 
+install_compose_plugin_binary() {
+  local arch raw_arch
+  raw_arch=$(uname -m)
+  case "${raw_arch}" in
+    x86_64|amd64) arch="x86_64" ;;
+    aarch64|arm64) arch="aarch64" ;;
+    armv7l) arch="armv7" ;;
+    *) arch="${raw_arch}" ;;
+  esac
+  local plugin_dir="/usr/local/lib/docker/cli-plugins"
+  mkdir -p "${plugin_dir}"
+  log_info "Downloading Docker Compose v2 CLI plugin (${arch})..."
+  if curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${arch}" -o "${plugin_dir}/docker-compose"; then
+    chmod +x "${plugin_dir}/docker-compose"
+    return 0
+  fi
+  rm -f "${plugin_dir}/docker-compose"
+  return 1
+}
+
 install_docker() {
   if ! command -v docker &>/dev/null; then
     log_info "Docker not found. Installing Docker Engine..."
@@ -80,17 +100,24 @@ install_docker() {
       service docker start || true
     fi
   fi
-  if ! docker compose version &>/dev/null; then
+
+  if ! docker compose version &>/dev/null && ! command -v docker-compose &>/dev/null; then
     log_info "Installing Docker Compose v2 plugin..."
     if command -v apt-get &>/dev/null; then
-      apt-get install -y -qq docker-compose-plugin >/dev/null || true
+      apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || true
     elif command -v dnf &>/dev/null; then
-      dnf install -y -q docker-compose-plugin >/dev/null || true
+      dnf install -y -q docker-compose-plugin >/dev/null 2>&1 || true
+    fi
+    if ! docker compose version &>/dev/null; then
+      install_compose_plugin_binary || log_warn "Could not install Compose plugin; will use direct docker build/run."
     fi
   fi
+
   if ! docker info &>/dev/null; then
     if command -v systemctl &>/dev/null; then
       systemctl start docker || true
+    elif command -v service &>/dev/null; then
+      service docker start || true
     fi
   fi
   log_ok "Docker $(docker --version | awk '{print $3}' | tr -d ',') ready."
@@ -101,6 +128,26 @@ detect_public_ip() {
     || curl -s4 --max-time 4 https://ifconfig.me \
     || hostname -I 2>/dev/null | awk '{print $1}' \
     || echo "127.0.0.1"
+}
+
+run_panel_stack() {
+  if docker compose version &>/dev/null; then
+    docker compose -f "${INSTALL_DIR}/docker-compose.yml" --env-file "${INSTALL_DIR}/.env" up -d --build --remove-orphans
+  elif command -v docker-compose &>/dev/null; then
+    docker-compose -f "${INSTALL_DIR}/docker-compose.yml" --env-file "${INSTALL_DIR}/.env" up -d --build --remove-orphans
+  else
+    log_info "Building container image directly with docker build..."
+    docker build -t amnezia-panel "${INSTALL_DIR}"
+    docker rm -f amnezia-panel >/dev/null 2>&1 || true
+    docker run -d \
+      --name amnezia-panel \
+      --restart unless-stopped \
+      --network host \
+      --env-file "${INSTALL_DIR}/.env" \
+      -v "${INSTALL_DIR}/data:/app/data" \
+      -v /var/run/docker.sock:/var/run/docker.sock \
+      amnezia-panel
+  fi
 }
 
 install_packages
@@ -158,7 +205,6 @@ if [[ -n "${CLONE_URL}" ]]; then
     git -C "${INSTALL_DIR}" reset --hard "origin/${BRANCH}"
   else
     log_info "Cloning ${CLONE_URL} (${BRANCH}) into ${INSTALL_DIR}..."
-    # Preserve existing data and .env if upgrading
     TMP_BACKUP=""
     if [[ -d "${INSTALL_DIR}/data" || -f "${INSTALL_DIR}/.env" ]]; then
       TMP_BACKUP=$(mktemp -d)
@@ -189,7 +235,7 @@ fi
 
 mkdir -p "${INSTALL_DIR}/data"
 
-# 3. Generate or update .env safely
+# 3. Generate or load .env safely
 if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
   SESSION_SECRET=$(openssl rand -hex 32)
   {
@@ -206,15 +252,20 @@ if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
 else
   log_info "Keeping existing ${INSTALL_DIR}/.env configuration."
   chmod 600 "${INSTALL_DIR}/.env"
+  PANEL_PORT=$(grep -E '^PORT=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_PORT}")
+  PANEL_BASE_PATH=$(grep -E '^PANEL_BASE_PATH=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_BASE_PATH}")
+  PUBLIC_IP=$(grep -E '^PANEL_PUBLIC_HOST=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PUBLIC_IP}")
+  PANEL_ADMIN_USER=$(grep -E '^PANEL_ADMIN_USER=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_ADMIN_USER}")
+  PANEL_ADMIN_PASSWORD=$(grep -E '^PANEL_ADMIN_PASSWORD=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || true)
 fi
 
 # 4. Install CLI tool (amnezia-panel)
 install -m 755 "${INSTALL_DIR}/scripts/amnezia-panel.sh" /usr/local/bin/amnezia-panel
 log_ok "Installed CLI command: amnezia-panel"
 
-# 5. Build & launch via Docker Compose
+# 5. Build & launch container
 log_info "Building Amnezia Panel (Rust agent + WASM + Node.js) and starting service..."
-docker compose -f "${INSTALL_DIR}/docker-compose.yml" --env-file "${INSTALL_DIR}/.env" up -d --build --remove-orphans
+run_panel_stack
 
 # 6. Configure firewall if UFW is active
 if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
@@ -229,7 +280,7 @@ fi
 # 7. Wait for health check
 log_info "Waiting for panel health check on port ${PANEL_PORT}..."
 HEALTH_OK=0
-for _ in $(seq 1 20); do
+for _ in $(seq 1 25); do
   if curl -fsS --max-time 2 "http://127.0.0.1:${PANEL_PORT}/api/health" >/dev/null 2>&1; then
     HEALTH_OK=1
     break
@@ -244,12 +295,15 @@ else
   log_warn "Container started; still finishing warm-up. Check logs with: amnezia-panel logs"
 fi
 
+CLEAN_PATH="/${PANEL_BASE_PATH#/}"
+[[ "${CLEAN_PATH}" == "/" ]] || CLEAN_PATH="${CLEAN_PATH%/}/"
+
 echo -e "${GREEN}"
 echo "╔══════════════════════════════════════════════════════════╗"
 echo "║           Amnezia Panel Installed Successfully!          ║"
 echo "╚══════════════════════════════════════════════════════════╝"
 echo -e "${NC}"
-echo -e "  Web UI   : ${CYAN}http://${PUBLIC_IP}:${PANEL_PORT}${PANEL_BASE_PATH}${NC}"
+echo -e "  Web UI   : ${CYAN}http://${PUBLIC_IP}:${PANEL_PORT}${CLEAN_PATH}${NC}"
 if [[ -z "${PANEL_ADMIN_PASSWORD}" ]]; then
   echo -e "  Setup    : Open the URL above to claim your admin password on first launch."
 else

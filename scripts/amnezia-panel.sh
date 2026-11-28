@@ -12,7 +12,26 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 compose_cmd() {
-  docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" "$@"
+  if docker compose version &>/dev/null; then
+    docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" "$@"
+  elif command -v docker-compose &>/dev/null; then
+    docker-compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" "$@"
+  else
+    case "${1:-}" in
+      ps) docker ps --filter "name=amnezia-panel" ;;
+      restart) docker restart amnezia-panel ;;
+      down) docker rm -f amnezia-panel || true ;;
+      logs) shift; docker logs "$@" amnezia-panel ;;
+      up)
+        docker build -t amnezia-panel "${INSTALL_DIR}"
+        docker rm -f amnezia-panel >/dev/null 2>&1 || true
+        docker run -d --name amnezia-panel --restart unless-stopped --network host \
+          --env-file "${ENV_FILE}" -v "${INSTALL_DIR}/data:/app/data" \
+          -v /var/run/docker.sock:/var/run/docker.sock amnezia-panel
+        ;;
+      *) docker ps --filter "name=amnezia-panel" ;;
+    esac
+  fi
 }
 
 get_env_var() {
