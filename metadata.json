@@ -1,0 +1,6 @@
+{
+  "name": "Amnezia Panel",
+  "description": "Self-hosted web control plane for Amnezia VPN (AmneziaWG, WireGuard, OpenVPN & Cloak) with dynamic subscription auto-updates and one-command VPS deployment.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

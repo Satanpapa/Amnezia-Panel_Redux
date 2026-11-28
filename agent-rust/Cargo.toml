@@ -1,0 +1,11 @@
+[package]
+name = "amnezia-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight Rust host telemetry, DPI probe, and AmneziaWG overhead agent for Amnezia Panel"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

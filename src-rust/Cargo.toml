@@ -1,0 +1,16 @@
+[package]
+name = "amnezia_wasm"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly traffic log aggregator and Amnezia protocol configuration sanitizer for Amnezia Panel"
+
+[lib]
+path = "../src/wasm/lib.rs"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
