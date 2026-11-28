@@ -8,15 +8,92 @@ import type {
   VpnClient,
 } from '../shared/types.ts';
 import {
+  decryptSecretAtRest,
+  encryptSecretAtRest,
   generateCloakUid,
   generatePresharedKey,
   generateSubscriptionToken,
   generateX25519KeyPair,
   hashPassword,
+  isEncryptedEnvelope,
+  resolveMasterKey,
 } from './crypto.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), process.env.PANEL_DATA_DIR || 'data');
 const DB_FILE = path.join(DATA_DIR, 'amnezia-panel.db.json');
+
+function cloneAndEncryptForDisk(db: PanelDatabase, masterKey: Buffer): PanelDatabase {
+  return {
+    ...db,
+    containers: db.containers.map((c) => ({
+      ...c,
+      privateKey: encryptSecretAtRest(c.privateKey, masterKey, 'ENC1'),
+      ...(c.awgHeaderProtectionKey
+        ? { awgHeaderProtectionKey: encryptSecretAtRest(c.awgHeaderProtectionKey, masterKey, 'HPK1') }
+        : {}),
+      ...(c.openVpnParams
+        ? {
+            openVpnParams: {
+              ...c.openVpnParams,
+              cloakPrivateKey: encryptSecretAtRest(c.openVpnParams.cloakPrivateKey, masterKey, 'ENC1'),
+            },
+          }
+        : {}),
+    })),
+    clients: db.clients.map((cli) => ({
+      ...cli,
+      privateKey: encryptSecretAtRest(cli.privateKey, masterKey, 'ENC1'),
+      presharedKey: encryptSecretAtRest(cli.presharedKey, masterKey, 'ENC1'),
+    })),
+  };
+}
+
+function decryptLoadedDatabase(db: PanelDatabase, masterKey: Buffer): { needsMigration: boolean } {
+  let needsMigration = false;
+  for (const c of db.containers) {
+    if (c.privateKey) {
+      if (!isEncryptedEnvelope(c.privateKey, 'ENC1')) needsMigration = true;
+      c.privateKey = decryptSecretAtRest(c.privateKey, masterKey, 'ENC1');
+    }
+    if (c.awgHeaderProtectionKey) {
+      if (!isEncryptedEnvelope(c.awgHeaderProtectionKey, 'HPK1')) needsMigration = true;
+      c.awgHeaderProtectionKey = decryptSecretAtRest(c.awgHeaderProtectionKey, masterKey, 'HPK1');
+    }
+    if (c.openVpnParams?.cloakPrivateKey) {
+      if (!isEncryptedEnvelope(c.openVpnParams.cloakPrivateKey, 'ENC1')) needsMigration = true;
+      c.openVpnParams.cloakPrivateKey = decryptSecretAtRest(c.openVpnParams.cloakPrivateKey, masterKey, 'ENC1');
+    }
+  }
+  for (const cli of db.clients) {
+    if (cli.privateKey) {
+      if (!isEncryptedEnvelope(cli.privateKey, 'ENC1')) needsMigration = true;
+      cli.privateKey = decryptSecretAtRest(cli.privateKey, masterKey, 'ENC1');
+    }
+    if (cli.presharedKey) {
+      if (!isEncryptedEnvelope(cli.presharedKey, 'ENC1')) needsMigration = true;
+      cli.presharedKey = decryptSecretAtRest(cli.presharedKey, masterKey, 'ENC1');
+    }
+  }
+  return { needsMigration };
+}
+
+export function areKeysEncryptedAtRest(): boolean {
+  try {
+    if (!fs.existsSync(DB_FILE)) return false;
+    const raw = fs.readFileSync(DB_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as PanelDatabase;
+    const allContainersEncrypted = parsed.containers.every(
+      (c) => !c.privateKey || isEncryptedEnvelope(c.privateKey, 'ENC1'),
+    );
+    const allClientsEncrypted = parsed.clients.every(
+      (c) => (!c.privateKey || isEncryptedEnvelope(c.privateKey, 'ENC1')) &&
+        (!c.presharedKey || isEncryptedEnvelope(c.presharedKey, 'ENC1')),
+    );
+    return allContainersEncrypted && allClientsEncrypted;
+  } catch {
+    return false;
+  }
+}
 
 function createInitialTrafficSeries(): TrafficPoint[] {
   const now = Date.now();
@@ -60,10 +137,10 @@ function createSeedDatabase(): PanelDatabase {
       dns1: '1.1.1.1',
       dns2: '1.0.0.1',
       splitTunnelMode: 'all',
-      allowedIps: '0.0.0.0/0, ::/0',
+      allowedIps: '0.0.0.0/0',
       mtu: 1380,
       persistentKeepalive: 25,
-      ipv6Enabled: true,
+      ipv6Enabled: false,
       publicKey: awgServerKeys.publicKey,
       privateKey: awgServerKeys.privateKey,
       configRevision: 4,
@@ -106,7 +183,8 @@ function createSeedDatabase(): PanelDatabase {
       dns2: '8.8.8.8',
       mtu: 1420,
       persistentKeepalive: 25,
-      ipv6Enabled: true,
+      ipv6Enabled: false,
+      allowedIps: '0.0.0.0/0',
       publicKey: wgServerKeys.publicKey,
       privateKey: wgServerKeys.privateKey,
       configRevision: 2,
@@ -272,6 +350,10 @@ export function loadDatabase(runtimeMode: 'docker' | 'sandbox' = 'sandbox'): Pan
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       const parsed = JSON.parse(raw) as PanelDatabase;
       parsed.settings.runtimeMode = runtimeMode;
+      const envHost = process.env.PANEL_PUBLIC_HOST?.trim();
+      if (envHost && (!parsed.settings.publicHost || parsed.settings.publicHost === 'vpn.example-vps.net')) {
+        parsed.settings.publicHost = envHost;
+      }
       if (parsed.settings.dpiWatchdogEnabled === undefined) {
         parsed.settings.dpiWatchdogEnabled = true;
       }
@@ -307,6 +389,11 @@ export function loadDatabase(runtimeMode: 'docker' | 'sandbox' = 'sandbox'): Pan
         if (c.ipv6Enabled === undefined) c.ipv6Enabled = true;
       }
       memoryDb = parsed;
+      const { key: masterKey } = resolveMasterKey(DATA_DIR);
+      const { needsMigration } = decryptLoadedDatabase(memoryDb, masterKey);
+      if (needsMigration) {
+        saveDatabase(memoryDb);
+      }
       return memoryDb;
     } catch {
       // Fallback to clean seed if file was corrupted
@@ -322,10 +409,12 @@ export function loadDatabase(runtimeMode: 'docker' | 'sandbox' = 'sandbox'): Pan
 
 export function saveDatabase(db: PanelDatabase): void {
   if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   }
+  const { key: masterKey } = resolveMasterKey(DATA_DIR);
+  const encryptedPayload = cloneAndEncryptForDisk(db, masterKey);
   const tmpFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
+  fs.writeFileSync(tmpFile, JSON.stringify(encryptedPayload, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpFile, DB_FILE);
   memoryDb = db;
 }

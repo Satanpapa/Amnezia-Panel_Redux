@@ -164,6 +164,7 @@ if [[ -f "${INSTALL_DIR}/.env" ]]; then
   PANEL_ADMIN_USER=$(grep -E '^PANEL_ADMIN_USER=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || echo "${PANEL_ADMIN_USER}")
   PANEL_ADMIN_PASSWORD=$(grep -E '^PANEL_ADMIN_PASSWORD=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || true)
   EXISTING_SECRET=$(grep -E '^PANEL_SESSION_SECRET=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || true)
+  EXISTING_MASTER_KEY=$(grep -E '^WIREGUARD_MASTER_KEY=' "${INSTALL_DIR}/.env" | head -n 1 | cut -d'=' -f2- || true)
   PANEL_PORT="${PANEL_PORT:-3000}"
   PANEL_BASE_PATH="${PANEL_BASE_PATH:-/}"
   PANEL_ADMIN_USER="${PANEL_ADMIN_USER:-admin}"
@@ -256,11 +257,13 @@ mkdir -p "${INSTALL_DIR}/data"
 # 3. Generate or update .env safely
 if [[ ! -f "${INSTALL_DIR}/.env" || "${CUSTOMIZED}" == "1" ]]; then
   SESSION_SECRET="${EXISTING_SECRET:-$(openssl rand -hex 32)}"
+  MASTER_KEY="${EXISTING_MASTER_KEY:-$(openssl rand -hex 32)}"
   {
     printf 'PORT=%s\n' "${PANEL_PORT}"
     printf 'PANEL_ADMIN_USER=%s\n' "${PANEL_ADMIN_USER}"
     printf 'PANEL_ADMIN_PASSWORD=%s\n' "${PANEL_ADMIN_PASSWORD}"
     printf 'PANEL_SESSION_SECRET=%s\n' "${SESSION_SECRET}"
+    printf 'WIREGUARD_MASTER_KEY=%s\n' "${MASTER_KEY}"
     printf 'PANEL_BASE_PATH=%s\n' "${PANEL_BASE_PATH}"
     printf 'PANEL_PUBLIC_HOST=%s\n' "${PUBLIC_IP}"
     printf 'PANEL_DATA_DIR=/app/data\n'
@@ -268,6 +271,9 @@ if [[ ! -f "${INSTALL_DIR}/.env" || "${CUSTOMIZED}" == "1" ]]; then
   chmod 600 "${INSTALL_DIR}/.env"
   log_ok "Saved ${INSTALL_DIR}/.env (port ${PANEL_PORT}, path ${PANEL_BASE_PATH})"
 else
+  if ! grep -q -E '^WIREGUARD_MASTER_KEY=[0-9a-fA-F]{64}$' "${INSTALL_DIR}/.env"; then
+    printf 'WIREGUARD_MASTER_KEY=%s\n' "$(openssl rand -hex 32)" >> "${INSTALL_DIR}/.env"
+  fi
   log_info "Keeping existing ${INSTALL_DIR}/.env configuration."
   chmod 600 "${INSTALL_DIR}/.env"
 fi
@@ -276,7 +282,12 @@ fi
 install -m 755 "${INSTALL_DIR}/scripts/amnezia-panel.sh" /usr/local/bin/amnezia-panel
 log_ok "Installed CLI command: amnezia-panel"
 
-# 5. Build & launch container
+# 5. Build local VPN runtime image (amneziawg-go + awg + wireguard) & launch panel container
+if [[ -f "${INSTALL_DIR}/vpn-node/Dockerfile" ]]; then
+  log_info "Building AmneziaWG / WireGuard runtime image (amnezia-vpn-node)..."
+  docker build -t amnezia-vpn-node:latest "${INSTALL_DIR}/vpn-node" || log_warn "Could not pre-build amnezia-vpn-node; panel will retry on boot."
+fi
+
 log_info "Building Amnezia Panel (Rust agent + WASM + Node.js) and starting service..."
 run_panel_stack
 

@@ -191,6 +191,20 @@ export function ClientShareModal({
               </pre>
             </div>
 
+            <div className="px-3.5 py-2.5 rounded-lg bg-[#090D16] border border-slate-800/80 text-xs text-slate-400">
+              {bundle.protocol === 'amnezia-awg'
+                ? lang === 'ru'
+                  ? 'Совместимость: AmneziaVPN (любая платформа) или WireSock Secure Connect 3.5+ на Windows. Для обычного WireGuard-клиента используйте контейнер WireGuard (UDP/51820).'
+                  : 'Compatibility: AmneziaVPN (all platforms) or WireSock Secure Connect 3.5+ on Windows. For standard WireGuard clients, use a WireGuard (UDP/51820) container.'
+                : bundle.protocol === 'wireguard'
+                  ? lang === 'ru'
+                    ? 'Совместимость: официальный WireGuard, WireSock Secure Connect и AmneziaVPN (IPv4-only профиль без чёрных дыр IPv6).'
+                    : 'Compatibility: official WireGuard, WireSock Secure Connect, and AmneziaVPN (IPv4-only default avoids IPv6 blackholing).'
+                  : lang === 'ru'
+                    ? 'Совместимость: AmneziaVPN и OpenVPN Connect.'
+                    : 'Compatibility: AmneziaVPN and OpenVPN Connect.'}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <button
                 type="button"

@@ -656,6 +656,19 @@ export default function App() {
                         : 'Rotated AWG obfuscation & bumped revision',
                     )
                   }
+                  onProvisionHpk={(id) =>
+                    runAction(
+                      async () => {
+                        await apiRequest(`/api/containers/${id}/awg-header-protection-key`, {
+                          method: 'POST',
+                        });
+                        await fetchDashboard();
+                      },
+                      lang === 'ru'
+                        ? 'HeaderProtectionKey (AWG 3.1) выпущен и зашифрован'
+                        : 'HeaderProtectionKey (AWG 3.1) provisioned & encrypted',
+                    )
+                  }
                   onDeployContainer={(payload: {
                     type: ProtocolType;
                     listenPort: number;

@@ -14,6 +14,7 @@ import {
   buildWgConfText,
   encodeAmneziaVpnUri,
   generateCloakUid,
+  generateHeaderProtectionKey,
   generatePresharedKey,
   generateSubscriptionToken,
   generateX25519KeyPair,
@@ -21,13 +22,19 @@ import {
   randomizeAwgParams,
   signSessionToken,
   validateAwgParams,
+  validateHpkConstraints,
   verifyPassword,
   verifySessionToken,
 } from './src/server/crypto.ts';
 import {
+  collectLivePeerStats,
   collectNodeDiagnostics,
   detectDockerAvailable,
+  getContainerRuntimeStatus,
   pullAndRecreateAmneziaContainer,
+  removeHostContainer,
+  syncAllContainersRuntime,
+  syncContainerRuntime,
   toggleHostContainer,
 } from './src/server/dockerRuntime.ts';
 import {
@@ -36,6 +43,10 @@ import {
   loadDatabase,
   saveDatabase,
 } from './src/server/store.ts';
+import {
+  doIpv4CidrsOverlap,
+  parseIpv4CidrRange,
+} from './src/server/subnet.ts';
 import {
   recordRequestGeoMetadata,
   resolveGatewayGeo,
@@ -95,9 +106,11 @@ function getClientBundle(
 }
 
 function sanitizeContainerForClient(c: ProtocolContainer) {
+  const { awgHeaderProtectionKey, ...rest } = c;
   return {
-    ...c,
+    ...rest,
     privateKey: '[PROTECTED]',
+    awgHeaderProtectionKeyConfigured: Boolean(awgHeaderProtectionKey),
     openVpnParams: c.openVpnParams
       ? { ...c.openVpnParams, cloakPrivateKey: '[PROTECTED]' }
       : undefined,
@@ -338,13 +351,29 @@ function enforceMonthlyQuotas(
 async function startServer() {
   const hasDocker = await detectDockerAvailable();
   const runtimeMode: 'docker' | 'sandbox' = hasDocker ? 'docker' : 'sandbox';
-  loadDatabase(runtimeMode);
+  const initialDb = loadDatabase(runtimeMode);
+  if (runtimeMode === 'docker') {
+    void syncAllContainersRuntime(initialDb);
+  }
 
-  // Subtle background traffic simulation in sandbox mode + periodic monthly quota check
-  setInterval(() => {
+  // Background traffic polling (live Docker dump or sandbox simulation) + periodic monthly quota check
+  setInterval(async () => {
     const db = loadDatabase(runtimeMode);
     if (db.settings.runtimeMode !== 'sandbox') {
-      enforceMonthlyQuotas(db);
+      const statsDirty = await collectLivePeerStats(db);
+      const quotaRes = enforceMonthlyQuotas(db);
+      if (quotaRes.disabledIds.length > 0) {
+        const disabledSet = new Set(quotaRes.disabledIds);
+        const affectedContainerIds = new Set(
+          db.clients.filter((c) => disabledSet.has(c.id)).map((c) => c.containerId),
+        );
+        for (const cid of affectedContainerIds) {
+          const cnt = db.containers.find((c) => c.id === cid);
+          if (cnt) await syncContainerRuntime(cnt, db.clients, { peerOnly: true });
+        }
+      } else if (statsDirty) {
+        saveDatabase(db);
+      }
       return;
     }
     const runningIds = new Set(db.containers.filter((c) => c.status === 'running').map((c) => c.id));
@@ -442,7 +471,44 @@ async function startServer() {
     });
   });
 
+  const AUTH_WINDOW_MS = 5 * 60 * 1000;
+  const AUTH_MAX_ATTEMPTS = 8;
+  const failedAuthAttempts = new Map<string, number[]>();
+
+  function getAuthRateLimitRemainingSec(req: Request): number {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const recent = (failedAuthAttempts.get(ip) || []).filter((ts) => now - ts < AUTH_WINDOW_MS);
+    if (recent.length > 0) {
+      failedAuthAttempts.set(ip, recent);
+    } else {
+      failedAuthAttempts.delete(ip);
+    }
+    if (recent.length < AUTH_MAX_ATTEMPTS) return 0;
+    const oldest = recent[0];
+    return Math.max(1, Math.ceil((AUTH_WINDOW_MS - (now - oldest)) / 1000));
+  }
+
+  function recordFailedAuthAttempt(req: Request): void {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const recent = (failedAuthAttempts.get(ip) || []).filter((ts) => now - ts < AUTH_WINDOW_MS);
+    recent.push(now);
+    failedAuthAttempts.set(ip, recent);
+  }
+
+  function clearFailedAuthAttempts(req: Request): void {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    failedAuthAttempts.delete(ip);
+  }
+
   app.post('/api/auth/claim', (req, res) => {
+    const retrySec = getAuthRateLimitRemainingSec(req);
+    if (retrySec > 0) {
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: `Too many failed attempts. Retry in ${retrySec}s.` });
+      return;
+    }
     const db = loadDatabase(runtimeMode);
     const envPass = process.env.PANEL_ADMIN_PASSWORD?.trim();
     if (envPass || db.auth.passwordHash) {
@@ -452,6 +518,7 @@ async function startServer() {
     const { username, password } = req.body as { username?: string; password?: string };
     const cleanUser = typeof username === 'string' && username.trim().length >= 2 ? username.trim() : 'admin';
     if (typeof password !== 'string' || password.length < 6) {
+      recordFailedAuthAttempt(req);
       res.status(400).json({ error: 'Password must be at least 6 characters.' });
       return;
     }
@@ -461,12 +528,19 @@ async function startServer() {
     db.auth.passwordSalt = salt;
     db.auth.claimedAt = new Date().toISOString();
     saveDatabase(db);
+    clearFailedAuthAttempts(req);
 
     const token = signSessionToken(cleanUser);
     res.json({ token, username: cleanUser });
   });
 
   app.post('/api/auth/login', (req, res) => {
+    const retrySec = getAuthRateLimitRemainingSec(req);
+    if (retrySec > 0) {
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: `Too many failed login attempts. Retry in ${retrySec}s.` });
+      return;
+    }
     const db = loadDatabase(runtimeMode);
     const { username, password } = req.body as { username?: string; password?: string };
     if (typeof username !== 'string' || typeof password !== 'string') {
@@ -477,6 +551,7 @@ async function startServer() {
     const expectedUser = process.env.PANEL_ADMIN_USER?.trim() || db.auth.username;
 
     if (username.trim() !== expectedUser) {
+      recordFailedAuthAttempt(req);
       res.status(401).json({ error: 'Invalid credentials.' });
       return;
     }
@@ -485,9 +560,11 @@ async function startServer() {
       const a = Buffer.from(password, 'utf8');
       const b = Buffer.from(envPass, 'utf8');
       if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        recordFailedAuthAttempt(req);
         res.status(401).json({ error: 'Invalid credentials.' });
         return;
       }
+      clearFailedAuthAttempts(req);
       res.json({ token: signSessionToken(expectedUser), username: expectedUser });
       return;
     }
@@ -498,10 +575,12 @@ async function startServer() {
     }
 
     if (!verifyPassword(password, db.auth.passwordHash, db.auth.passwordSalt)) {
+      recordFailedAuthAttempt(req);
       res.status(401).json({ error: 'Invalid credentials.' });
       return;
     }
 
+    clearFailedAuthAttempts(req);
     if (recordRequestGeoMetadata(db, req)) {
       saveDatabase(db);
     }
@@ -684,20 +763,7 @@ async function startServer() {
     });
   });
 
-  function parseIpv4CidrRange(cidr: string): [number, number] | null {
-    const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(cidr.trim());
-    if (!match) return null;
-    const octets = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
-    const prefix = Number(match[5]);
-    if (octets.some((o) => o < 0 || o > 255) || prefix < 8 || prefix > 30) return null;
-    const ipInt = (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
-    const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
-    const network = (ipInt & mask) >>> 0;
-    const broadcast = (network | (~mask >>> 0)) >>> 0;
-    return [network, broadcast];
-  }
-
-  app.post('/api/containers', requireAuth, (req, res) => {
+  app.post('/api/containers', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const { type, listenPort, dns1, dns2, mtu, awgVersion, subnet } = req.body as {
       type?: ProtocolType;
@@ -724,15 +790,11 @@ async function startServer() {
 
     const subnetIndex = db.containers.length + 1;
     const candidateSubnet = subnet?.trim() || `10.8.${10 + subnetIndex}.0/24`;
-    const candidateRange = parseIpv4CidrRange(candidateSubnet);
-    if (!candidateRange) {
+    if (!parseIpv4CidrRange(candidateSubnet)) {
       res.status(400).json({ error: 'Subnet must be a valid IPv4 CIDR between /8 and /30.' });
       return;
     }
-    const colliding = db.containers.find((existing) => {
-      const existingRange = parseIpv4CidrRange(existing.subnet);
-      return existingRange && candidateRange[0] <= existingRange[1] && existingRange[0] <= candidateRange[1];
-    });
+    const colliding = db.containers.find((existing) => doIpv4CidrsOverlap(candidateSubnet, existing.subnet));
     if (colliding) {
       res.status(409).json({
         error: `Subnet ${candidateSubnet} overlaps with existing container ${colliding.name} (${colliding.subnet}).`,
@@ -755,9 +817,14 @@ async function startServer() {
       listenPort: port,
       transport: defaults.transport,
       subnet: candidateSubnet,
+      dnsPreset: 'cloudflare',
       dns1: dns1?.trim() || db.settings.defaultDns1,
       dns2: dns2?.trim() || db.settings.defaultDns2,
+      splitTunnelMode: 'all',
+      allowedIps: '0.0.0.0/0',
       mtu: Number(mtu) || (type === 'amnezia-awg' ? 1380 : 1420),
+      persistentKeepalive: 25,
+      ipv6Enabled: false,
       publicKey: keys.publicKey,
       privateKey: keys.privateKey,
       configRevision: 1,
@@ -789,10 +856,15 @@ async function startServer() {
       timestamp: new Date().toISOString(),
     });
     saveDatabase(db);
+    try {
+      await syncContainerRuntime(container, db.clients);
+    } catch (err) {
+      console.error(`Failed starting container ${container.name}:`, err);
+    }
     res.status(201).json(sanitizeContainerForClient(container));
   });
 
-  app.patch('/api/containers/:id', requireAuth, (req, res) => {
+  app.patch('/api/containers/:id', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const container = db.containers.find((c) => c.id === req.params.id);
     if (!container) {
@@ -878,6 +950,11 @@ async function startServer() {
         res.status(400).json({ error: validationErr });
         return;
       }
+      const hpkErr = validateHpkConstraints(body.awgParams, Boolean(container.awgHeaderProtectionKey));
+      if (hpkErr) {
+        res.status(400).json({ error: hpkErr });
+        return;
+      }
       container.awgParams = { ...body.awgParams };
     }
 
@@ -914,6 +991,63 @@ async function startServer() {
     });
 
     saveDatabase(db);
+    try {
+      await syncContainerRuntime(container, db.clients);
+    } catch (err) {
+      console.error(`Failed syncing updated container ${container.name}:`, err);
+    }
+    res.json(sanitizeContainerForClient(container));
+  });
+
+  app.get('/api/containers/:id/runtime', requireAuth, async (req, res) => {
+    const db = loadDatabase(runtimeMode);
+    const container = db.containers.find((c) => c.id === req.params.id);
+    if (!container) {
+      res.status(404).json({ error: 'Container not found.' });
+      return;
+    }
+    try {
+      const status = await getContainerRuntimeStatus(container, runtimeMode);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to inspect container runtime.' });
+    }
+  });
+
+  app.post('/api/containers/:id/awg-header-protection-key', requireAuth, async (req, res) => {
+    const db = loadDatabase(runtimeMode);
+    const container = db.containers.find((c) => c.id === req.params.id);
+    if (!container || container.type !== 'amnezia-awg') {
+      res.status(404).json({ error: 'AmneziaWG container not found.' });
+      return;
+    }
+    if (container.awgHeaderProtectionKey) {
+      res.status(409).json({ error: 'AWG 3.1 HeaderProtectionKey is already provisioned for this container.' });
+      return;
+    }
+    const hpkErr = validateHpkConstraints(container.awgParams, true);
+    if (hpkErr) {
+      res.status(400).json({ error: hpkErr });
+      return;
+    }
+    container.awgHeaderProtectionKey = generateHeaderProtectionKey();
+    container.configRevision += 1;
+    container.lastUpdatedAt = new Date().toISOString();
+    db.updateHistory.unshift({
+      id: `upd-${crypto.randomUUID().slice(0, 8)}`,
+      type: 'config_revision',
+      target: container.name,
+      summary: `Provisioned one-time AWG 3.1 HeaderProtectionKey (HPK1) · rev #${container.configRevision}`,
+      status: 'success',
+      timestamp: new Date().toISOString(),
+    });
+    if (db.updateHistory.length > 50) db.updateHistory.length = 50;
+    saveDatabase(db);
+    try {
+      await syncContainerRuntime(container, db.clients);
+    } catch (err) {
+      console.error(`Failed syncing container after HPK provisioning ${container.name}:`, err);
+    }
     res.json(sanitizeContainerForClient(container));
   });
 
@@ -926,7 +1060,7 @@ async function startServer() {
     }
     const nextStatus: 'running' | 'stopped' = container.status === 'running' ? 'stopped' : 'running';
     try {
-      await toggleHostContainer(container.name, nextStatus);
+      await toggleHostContainer(container, nextStatus, db.clients);
       container.status = nextStatus;
       saveDatabase(db);
       res.json(sanitizeContainerForClient(container));
@@ -935,7 +1069,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/containers/:id/rotate-awg', requireAuth, (req, res) => {
+  app.post('/api/containers/:id/rotate-awg', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const container = db.containers.find((c) => c.id === req.params.id);
     if (!container || container.type !== 'amnezia-awg') {
@@ -943,7 +1077,9 @@ async function startServer() {
       return;
     }
     const requestedVersion = (req.body as { protocolVersion?: AwgParams['protocolVersion'] })?.protocolVersion;
-    const version = requestedVersion || container.awgParams?.protocolVersion || '2.0';
+    const version = container.awgHeaderProtectionKey
+      ? '3.x'
+      : (requestedVersion || container.awgParams?.protocolVersion || '2.0');
     container.awgParams = randomizeAwgParams(version);
     container.configRevision += 1;
     container.lastUpdatedAt = new Date().toISOString();
@@ -957,6 +1093,11 @@ async function startServer() {
       timestamp: new Date().toISOString(),
     });
     saveDatabase(db);
+    try {
+      await syncContainerRuntime(container, db.clients);
+    } catch (err) {
+      console.error(`Failed syncing rotated AWG container ${container.name}:`, err);
+    }
     res.json(sanitizeContainerForClient(container));
   });
 
@@ -973,6 +1114,7 @@ async function startServer() {
       container.installedVersion = container.latestVersion;
       container.updateAvailable = false;
       container.lastUpdatedAt = new Date().toISOString();
+      await syncContainerRuntime(container, db.clients);
       db.updateHistory.unshift({
         id: `upd-${crypto.randomUUID().slice(0, 8)}`,
         type: 'container_update',
@@ -988,7 +1130,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/containers/:id', requireAuth, (req, res) => {
+  app.delete('/api/containers/:id', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const idx = db.containers.findIndex((c) => c.id === req.params.id);
     if (idx === -1) {
@@ -998,11 +1140,12 @@ async function startServer() {
     const [removed] = db.containers.splice(idx, 1);
     db.clients = db.clients.filter((cli) => cli.containerId !== removed.id);
     saveDatabase(db);
+    await removeHostContainer(removed.name);
     res.json({ ok: true });
   });
 
   // --- Client / Peer Routes ---
-  app.post('/api/clients', requireAuth, (req, res) => {
+  app.post('/api/clients', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const { name, note, containerId, trafficLimitGb, expiresDays } = req.body as {
       name?: string;
@@ -1056,10 +1199,15 @@ async function startServer() {
     });
     if (db.updateHistory.length > 50) db.updateHistory.length = 50;
     saveDatabase(db);
+    try {
+      await syncContainerRuntime(container, db.clients, { peerOnly: true });
+    } catch (err) {
+      console.error(`Failed syncing new peer on ${container.name}:`, err);
+    }
     res.status(201).json(sanitizeClientForList(client));
   });
 
-  app.patch('/api/clients/:id', requireAuth, (req, res) => {
+  app.patch('/api/clients/:id', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const client = db.clients.find((c) => c.id === req.params.id);
     if (!client) {
@@ -1102,10 +1250,18 @@ async function startServer() {
       }
     }
     saveDatabase(db);
+    const container = db.containers.find((c) => c.id === client.containerId);
+    if (container) {
+      try {
+        await syncContainerRuntime(container, db.clients, { peerOnly: true });
+      } catch (err) {
+        console.error(`Failed syncing updated peer on ${container.name}:`, err);
+      }
+    }
     res.json(sanitizeClientForList(client));
   });
 
-  app.post('/api/clients/:id/rotate-keys', requireAuth, (req, res) => {
+  app.post('/api/clients/:id/rotate-keys', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const client = db.clients.find((c) => c.id === req.params.id);
     if (!client) {
@@ -1120,6 +1276,14 @@ async function startServer() {
       client.cloakUid = generateCloakUid();
     }
     saveDatabase(db);
+    const container = db.containers.find((c) => c.id === client.containerId);
+    if (container) {
+      try {
+        await syncContainerRuntime(container, db.clients, { peerOnly: true });
+      } catch (err) {
+        console.error(`Failed syncing rotated peer keys on ${container.name}:`, err);
+      }
+    }
     res.json(sanitizeClientForList(client));
   });
 
@@ -1153,13 +1317,23 @@ async function startServer() {
   });
 
   // --- Traffic Quota Manager Routes ---
-  app.post('/api/quotas/enforce', requireAuth, (req, res) => {
+  app.post('/api/quotas/enforce', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const body = (req.body || {}) as { wasmEngine?: string; executionUs?: number };
     const result = enforceMonthlyQuotas(db, {
       engine: typeof body.wasmEngine === 'string' ? body.wasmEngine : undefined,
       executionUs: typeof body.executionUs === 'number' ? body.executionUs : undefined,
     });
+    if (result.disabledIds.length > 0) {
+      const disabledSet = new Set(result.disabledIds);
+      const affectedIds = new Set(db.clients.filter((c) => disabledSet.has(c.id)).map((c) => c.containerId));
+      for (const cid of affectedIds) {
+        const cnt = db.containers.find((c) => c.id === cid);
+        if (cnt) {
+          await syncContainerRuntime(cnt, db.clients, { peerOnly: true }).catch(() => {});
+        }
+      }
+    }
     res.json({
       disabledIds: result.disabledIds,
       warnedIds: result.warnedIds,
@@ -1191,16 +1365,18 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/quotas/reset-monthly', requireAuth, (_req, res) => {
+  app.post('/api/quotas/reset-monthly', requireAuth, async (_req, res) => {
     const db = loadDatabase(runtimeMode);
     const currentMonth = new Date().toISOString().slice(0, 7);
     db.settings.lastQuotaResetMonth = currentMonth;
+    const reenabledContainerIds = new Set<string>();
     for (const cli of db.clients) {
       cli.rxBytes = 0;
       cli.txBytes = 0;
       if (cli.quotaExceededAt) {
         cli.enabled = true;
         cli.quotaExceededAt = null;
+        reenabledContainerIds.add(cli.containerId);
       }
     }
     db.updateHistory.unshift({
@@ -1213,6 +1389,12 @@ async function startServer() {
     });
     if (db.updateHistory.length > 50) db.updateHistory.length = 50;
     saveDatabase(db);
+    for (const cid of reenabledContainerIds) {
+      const cnt = db.containers.find((c) => c.id === cid);
+      if (cnt) {
+        await syncContainerRuntime(cnt, db.clients, { peerOnly: true }).catch(() => {});
+      }
+    }
     res.json({ ok: true, clients: db.clients.map(sanitizeClientForList) });
   });
 
@@ -1239,10 +1421,20 @@ async function startServer() {
   });
 
   app.get('/api/clients/:id/export', requireAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     const db = loadDatabase(runtimeMode);
     const client = db.clients.find((c) => c.id === req.params.id);
     if (!client) {
       res.status(404).json({ error: 'Client not found.' });
+      return;
+    }
+    if (!client.enabled) {
+      res.status(403).json({ error: 'Client access is disabled. Enable the peer before exporting config.' });
+      return;
+    }
+    if (client.expiresAt && new Date(client.expiresAt).getTime() <= Date.now()) {
+      res.status(403).json({ error: 'Client subscription has expired.' });
       return;
     }
     const container = db.containers.find((c) => c.id === client.containerId);
@@ -1253,15 +1445,23 @@ async function startServer() {
     res.json(getClientBundle(req, container, client, db.settings.publicHost));
   });
 
-  app.delete('/api/clients/:id', requireAuth, (req, res) => {
+  app.delete('/api/clients/:id', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const idx = db.clients.findIndex((c) => c.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
-    db.clients.splice(idx, 1);
+    const [removed] = db.clients.splice(idx, 1);
     saveDatabase(db);
+    const container = db.containers.find((c) => c.id === removed.containerId);
+    if (container) {
+      try {
+        await syncContainerRuntime(container, db.clients, { peerOnly: true });
+      } catch (err) {
+        console.error(`Failed syncing peer removal on ${container.name}:`, err);
+      }
+    }
     res.json({ ok: true });
   });
 
@@ -1398,7 +1598,11 @@ async function startServer() {
       res.status(404).json({ error: 'No AmneziaWG container available for auto-heal.' });
       return;
     }
-    const nextVersion = awgContainer.awgParams?.protocolVersion === '1.5' ? '2.0' : (awgContainer.awgParams?.protocolVersion || '3.x');
+    const nextVersion = awgContainer.awgHeaderProtectionKey
+      ? '3.x'
+      : awgContainer.awgParams?.protocolVersion === '1.5'
+        ? '2.0'
+        : (awgContainer.awgParams?.protocolVersion || '3.x');
     awgContainer.awgParams = randomizeAwgParams(nextVersion);
     awgContainer.configRevision += 1;
     awgContainer.lastUpdatedAt = new Date().toISOString();
@@ -1413,6 +1617,11 @@ async function startServer() {
     });
     if (db.updateHistory.length > 50) db.updateHistory.length = 50;
     saveDatabase(db);
+    try {
+      await syncContainerRuntime(awgContainer, db.clients);
+    } catch (err) {
+      console.error(`Failed syncing auto-healed AWG container ${awgContainer.name}:`, err);
+    }
 
     const diagnostics = await collectNodeDiagnostics(awgContainer, true);
     res.json({
@@ -1472,6 +1681,7 @@ async function startServer() {
       'src-rust',
       'agent-rust',
       'scripts',
+      'vpn-node',
     ];
     const existing = candidates.filter((rel) => {
       const resolved = path.resolve(rootDir, rel);

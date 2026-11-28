@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import type { AwgParams, ProtocolContainer, VpnClient } from '../shared/types.ts';
 
@@ -31,6 +33,109 @@ export function generateSubscriptionToken(): string {
 
 export function generateCloakUid(): string {
   return crypto.randomBytes(16).toString('base64');
+}
+
+export function generateHeaderProtectionKey(): string {
+  return crypto.randomBytes(32).toString('base64');
+}
+
+export function isEncryptedEnvelope(value: string | undefined, prefix: 'ENC1' | 'HPK1' = 'ENC1'): boolean {
+  return typeof value === 'string' && value.startsWith(`${prefix}:`);
+}
+
+let warnedInvalidMasterKey = false;
+
+export function resolveMasterKey(dataDir?: string): { key: Buffer; source: 'env' | 'keyfile' } {
+  const envHex = process.env.WIREGUARD_MASTER_KEY?.trim();
+  if (envHex) {
+    if (/^[0-9a-fA-F]{64}$/.test(envHex)) {
+      return { key: Buffer.from(envHex, 'hex'), source: 'env' };
+    }
+    if (!warnedInvalidMasterKey) {
+      warnedInvalidMasterKey = true;
+      console.warn(
+        '[security] WIREGUARD_MASTER_KEY is not 64 hex chars; deriving 32-byte AES-256 key via SHA-256.',
+      );
+    }
+    return {
+      key: crypto.createHash('sha256').update(envHex, 'utf8').digest(),
+      source: 'env',
+    };
+  }
+
+  const baseDir = dataDir || path.resolve(process.cwd(), process.env.PANEL_DATA_DIR || 'data');
+  try {
+    if (!fs.existsSync(baseDir)) {
+      fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+    }
+    const keyFile = path.join(baseDir, '.master.key');
+    if (fs.existsSync(keyFile)) {
+      const rawHex = fs.readFileSync(keyFile, 'utf8').trim();
+      if (/^[0-9a-fA-F]{64}$/.test(rawHex)) {
+        return { key: Buffer.from(rawHex, 'hex'), source: 'keyfile' };
+      }
+    }
+
+    const generatedHex = crypto.randomBytes(32).toString('hex');
+    const tmp = `${keyFile}.tmp`;
+    fs.writeFileSync(tmp, `${generatedHex}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, keyFile);
+    return { key: Buffer.from(generatedHex, 'hex'), source: 'keyfile' };
+  } catch {
+    return {
+      key: crypto.createHash('sha256').update(baseDir, 'utf8').digest(),
+      source: 'keyfile',
+    };
+  }
+}
+
+export function hasConfiguredMasterKey(dataDir?: string): boolean {
+  const envHex = process.env.WIREGUARD_MASTER_KEY?.trim();
+  if (envHex && /^[0-9a-fA-F]{64}$/.test(envHex)) return true;
+  const baseDir = dataDir || path.resolve(process.cwd(), process.env.PANEL_DATA_DIR || 'data');
+  const keyFile = path.join(baseDir, '.master.key');
+  return fs.existsSync(keyFile);
+}
+
+export function encryptSecretAtRest(
+  plaintext: string,
+  masterKey: Buffer,
+  prefix: 'ENC1' | 'HPK1' = 'ENC1',
+): string {
+  if (!plaintext) return plaintext;
+  if (isEncryptedEnvelope(plaintext, prefix)) return plaintext;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', masterKey, iv);
+  cipher.setAAD(Buffer.from(prefix, 'utf8'));
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${prefix}:${iv.toString('base64url')}:${tag.toString('base64url')}:${ciphertext.toString('base64url')}`;
+}
+
+export function decryptSecretAtRest(
+  stored: string,
+  masterKey: Buffer,
+  expectedPrefix: 'ENC1' | 'HPK1' = 'ENC1',
+): string {
+  if (!stored) return stored;
+  if (!stored.startsWith(`${expectedPrefix}:`)) {
+    if (stored.startsWith('ENC1:') || stored.startsWith('HPK1:')) {
+      throw new Error(`Envelope prefix mismatch: expected ${expectedPrefix}`);
+    }
+    return stored;
+  }
+  const parts = stored.split(':');
+  if (parts.length !== 4) {
+    throw new Error('Malformed encrypted key envelope.');
+  }
+  const [, ivB64, tagB64, dataB64] = parts;
+  const iv = Buffer.from(ivB64, 'base64url');
+  const tag = Buffer.from(tagB64, 'base64url');
+  const data = Buffer.from(dataB64, 'base64url');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', masterKey, iv);
+  decipher.setAAD(Buffer.from(expectedPrefix, 'utf8'));
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
 }
 
 export function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
@@ -127,9 +232,9 @@ export function validateAwgParams(params: AwgParams): string | null {
   }
   if (
     params.contentPaddingAddition !== undefined &&
-    (params.contentPaddingAddition < 0 || params.contentPaddingAddition > 512)
+    (params.contentPaddingAddition < 0 || params.contentPaddingAddition > 65535)
   ) {
-    return 'ContentPaddingAddition must be between 0 and 512 bytes.';
+    return 'ContentPaddingAddition must be between 0 and 65535 bytes.';
   }
   const headers = [params.H1, params.H2, params.H3, params.H4];
   const parsedRanges: Array<[number, number]> = [];
@@ -143,10 +248,26 @@ export function validateAwgParams(params: AwgParams): string | null {
     }
     parsedRanges.push(range);
   }
-  for (const cps of [params.I1, params.I2, params.I3, params.I4, params.I5]) {
+  const cpsList = [params.I1, params.I2, params.I3, params.I4, params.I5];
+  const totalCpsLength = cpsList.reduce((sum, s) => sum + (s ? s.length : 0), 0);
+  if (totalCpsLength > 3000) {
+    return 'Combined CPS signatures I1-I5 length must not exceed 3000 characters.';
+  }
+  for (const cps of cpsList) {
     if (!isSafeCpsSignature(cps)) {
       return 'CPS signatures I1-I5 may only contain valid Amnezia tags (<b 0x...>, <r N>, <rc N>, <rd N>, <t>, <c>).';
     }
+  }
+  return null;
+}
+
+export function validateHpkConstraints(params: AwgParams | undefined, hasHpk: boolean): string | null {
+  if (!hasHpk) return null;
+  if (!params || params.protocolVersion !== '3.x') {
+    return 'HeaderProtectionKey requires AmneziaWG 3.x and cannot be downgraded once provisioned.';
+  }
+  if (params.S1 < 12 || params.S2 < 12 || params.S3 < 12 || params.S4 < 12) {
+    return 'HeaderProtectionKey requires S1, S2, S3, and S4 to each be at least 12 bytes.';
   }
   return null;
 }
@@ -175,7 +296,7 @@ export function randomizeAwgParams(version: AwgParams['protocolVersion'] = '2.0'
     S1: s1,
     S2: s2,
     S3: version === '1.5' ? 0 : randInt(12, 48),
-    S4: version === '1.5' ? 0 : randInt(8, 24),
+    S4: version === '1.5' ? 0 : version === '3.x' ? randInt(12, 24) : randInt(8, 24),
     H1: makeRange(100000000),
     H2: makeRange(300000000),
     H3: makeRange(600000000),
@@ -239,6 +360,9 @@ export function buildWgConfText(
       }
       if (p.randomTrailers) lines.push('RandomTrailers = true');
       if (p.disableCookies) lines.push('DisableCookies = true');
+      if (container.awgHeaderProtectionKey && !isEncryptedEnvelope(container.awgHeaderProtectionKey, 'HPK1')) {
+        lines.push(`HeaderProtectionKey = ${container.awgHeaderProtectionKey}`);
+      }
     }
   }
 
@@ -263,6 +387,63 @@ export function buildWgConfText(
     '',
   );
 
+  return lines.join('\n');
+}
+
+export function buildServerWgConfText(
+  container: ProtocolContainer,
+  clients: VpnClient[],
+): string {
+  const [netIp, prefix = '24'] = container.subnet.split('/');
+  const octets = netIp.split('.');
+  const gatewayIp =
+    octets.length === 4 ? `${octets[0]}.${octets[1]}.${octets[2]}.1/${prefix}` : '10.8.1.1/24';
+
+  const lines: string[] = [
+    '[Interface]',
+    `PrivateKey = ${container.privateKey}`,
+    `Address = ${gatewayIp}`,
+    `ListenPort = ${container.listenPort}`,
+    `MTU = ${container.mtu}`,
+  ];
+
+  if (container.type === 'amnezia-awg' && container.awgParams) {
+    const p = container.awgParams;
+    lines.push(
+      `Jc = ${p.Jc}`,
+      `Jmin = ${p.Jmin}`,
+      `Jmax = ${p.Jmax}`,
+      `S1 = ${p.S1}`,
+      `S2 = ${p.S2}`,
+    );
+    if (p.protocolVersion !== '1.5') {
+      lines.push(`S3 = ${p.S3}`, `S4 = ${p.S4}`);
+    }
+    lines.push(
+      `H1 = ${p.H1}`,
+      `H2 = ${p.H2}`,
+      `H3 = ${p.H3}`,
+      `H4 = ${p.H4}`,
+    );
+  }
+
+  const now = Date.now();
+  for (const client of clients) {
+    if (client.containerId !== container.id) continue;
+    if (!client.enabled) continue;
+    if (client.expiresAt && new Date(client.expiresAt).getTime() <= now) continue;
+
+    lines.push(
+      '',
+      `# ${client.name.replace(/[\r\n]/g, ' ')}`,
+      '[Peer]',
+      `PublicKey = ${client.publicKey}`,
+      `PresharedKey = ${client.presharedKey}`,
+      `AllowedIPs = ${client.assignedIp}/32`,
+    );
+  }
+
+  lines.push('');
   return lines.join('\n');
 }
 

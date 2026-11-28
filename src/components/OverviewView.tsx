@@ -521,6 +521,68 @@ export function OverviewView({
           </div>
         )}
 
+        {diagnostics?.preflight && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-800/80 text-xs">
+            {(
+              [
+                {
+                  label: '/dev/net/tun',
+                  ok: diagnostics.preflight.hasTunDevice,
+                  yes: 'OK',
+                  no: lang === 'ru' ? 'Нет' : 'Missing',
+                },
+                {
+                  label: 'CAP_NET_ADMIN',
+                  ok: diagnostics.preflight.hasCapNetAdmin,
+                  yes: 'OK',
+                  no: lang === 'ru' ? 'Нет' : 'Missing',
+                },
+                {
+                  label: 'Docker Socket',
+                  ok: diagnostics.preflight.dockerSocketConnected,
+                  yes: 'Live',
+                  no: 'Sandbox',
+                },
+                {
+                  label: 'vpn-node',
+                  ok: diagnostics.preflight.vpnNodeImageReady,
+                  yes: lang === 'ru' ? 'Готов' : 'Ready',
+                  no: lang === 'ru' ? 'Не собран' : 'Not built',
+                },
+                {
+                  label: 'Master Key',
+                  ok: diagnostics.preflight.masterKeyProtected,
+                  yes: 'AES-GCM',
+                  no: lang === 'ru' ? 'Нет' : 'Unset',
+                },
+                {
+                  label: lang === 'ru' ? 'Ключи в БД' : 'DB Keys',
+                  ok: diagnostics.preflight.keysEncryptedAtRest,
+                  yes: 'ENC1',
+                  no: lang === 'ru' ? 'Открытые' : 'Plain',
+                },
+              ] as const
+            ).map((item) => (
+              <div
+                key={item.label}
+                className="px-3 py-2 rounded-lg bg-[#090D16] border border-slate-800 flex items-center justify-between gap-2"
+              >
+                <span className="text-slate-400 font-mono text-[11px] truncate">{item.label}</span>
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold shrink-0">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      item.ok ? 'bg-emerald-400' : 'bg-amber-400'
+                    }`}
+                  />
+                  <span className={item.ok ? 'text-emerald-300' : 'text-amber-300'}>
+                    {item.ok ? item.yes : item.no}
+                  </span>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {diagnostics && diagnostics.probes.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
             {diagnostics.probes.map((p) => (

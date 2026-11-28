@@ -213,21 +213,55 @@ export function ClientsView({
                   const limitBytes = cli.trafficLimitGb ? cli.trafficLimitGb * 1024 ** 3 : null;
                   const pct = limitBytes ? Math.min(100, Math.round((totalBytes / limitBytes) * 100)) : null;
                   const isSynced = container ? cli.configRevisionSynced >= container.configRevision : true;
+                  const handshakeAgeMs = cli.lastHandshakeAt
+                    ? Date.now() - Date.parse(cli.lastHandshakeAt)
+                    : null;
+                  const isLiveOnline = Boolean(
+                    cli.enabled && handshakeAgeMs !== null && handshakeAgeMs >= 0 && handshakeAgeMs <= 180_000,
+                  );
 
                   return (
                     <tr key={cli.id} className="hover:bg-slate-800/25 transition-colors">
                       <td className="py-3 px-4">
-                        <div className="font-medium text-white">{cli.name}</div>
-                        <div className="text-xs text-slate-400 mt-0.5 flex items-center gap-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isLiveOnline
+                                ? 'bg-emerald-400'
+                                : cli.lastHandshakeAt
+                                  ? 'bg-slate-500'
+                                  : 'bg-slate-700'
+                            }`}
+                            title={
+                              isLiveOnline
+                                ? lang === 'ru'
+                                  ? 'Активный handshake (< 3 мин)'
+                                  : 'Active handshake (< 3 min)'
+                                : cli.lastHandshakeAt
+                                  ? lang === 'ru'
+                                    ? 'Последний handshake'
+                                    : 'Last handshake'
+                                  : lang === 'ru'
+                                    ? 'Ожидает первого подключения'
+                                    : 'Waiting for handshake'
+                            }
+                          />
+                          <span className="font-medium text-white">{cli.name}</span>
+                        </div>
+                        <div className="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
                           <span>{cli.note || (cli.expiresAt ? formatRelativeDate(cli.expiresAt, lang) : t.neverExpires)}</span>
-                          {cli.lastHandshakeAt && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums text-slate-500">
-                                {formatRelativeDate(cli.lastHandshakeAt, lang)}
-                              </span>
-                            </>
-                          )}
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={`font-mono tabular-nums ${
+                              isLiveOnline ? 'text-emerald-400' : 'text-slate-500'
+                            }`}
+                          >
+                            {cli.lastHandshakeAt
+                              ? `${isLiveOnline ? 'Online' : 'Idle'} · ${formatRelativeDate(cli.lastHandshakeAt, lang)}`
+                              : lang === 'ru'
+                                ? 'Ожидает handshake'
+                                : 'No handshake'}
+                          </span>
                         </div>
                       </td>
 

@@ -64,6 +64,8 @@ export interface ProtocolContainer {
   ipv6Enabled?: boolean;
   publicKey: string;
   privateKey: string;
+  awgHeaderProtectionKey?: string;
+  awgHeaderProtectionKeyConfigured?: boolean;
   configRevision: number;
   lastUpdatedAt: string;
   awgParams?: AwgParams;
@@ -136,6 +138,15 @@ export interface ProbeResult {
   latencyMs: number;
 }
 
+export interface HostPreflightReport {
+  hasTunDevice: boolean;
+  hasCapNetAdmin: boolean;
+  dockerSocketConnected: boolean;
+  vpnNodeImageReady: boolean;
+  masterKeyProtected: boolean;
+  keysEncryptedAtRest: boolean;
+}
+
 export interface NodeDiagnostics {
   agentEngine: 'rust-native' | 'node-fallback';
   cpuLoad1m: number;
@@ -148,6 +159,21 @@ export interface NodeDiagnostics {
   awgEstimatedExtraMs: number;
   dpiResistanceTier: 'standard' | 'high' | 'maximum';
   probes: ProbeResult[];
+  preflight?: HostPreflightReport;
+  checkedAt: string;
+}
+
+export interface ContainerRuntimeStatus {
+  containerId: string;
+  containerName: string;
+  runtimeMode: 'docker' | 'sandbox';
+  dockerExists: boolean;
+  dockerRunning: boolean;
+  image: string;
+  boundUdpPort: number | null;
+  loadedPeersCount: number;
+  activeHandshakesCount: number;
+  recentLogs: string[];
   checkedAt: string;
 }
 

@@ -76,10 +76,10 @@ update_panel_source() {
       install -m 755 "${INSTALL_DIR}/scripts/amnezia-panel.sh" /usr/local/bin/amnezia-panel
     fi
   fi
+  if [[ -f "${INSTALL_DIR}/vpn-node/Dockerfile" ]]; then
+    docker build -t amnezia-vpn-node:latest "${INSTALL_DIR}/vpn-node" || true
+  fi
   compose_cmd up -d --build --remove-orphans
-  for img in amneziavpn/amnezia-wg:latest amneziavpn/amnezia-wireguard:latest amneziavpn/amnezia-openvpn-cloak:latest; do
-    docker pull "${img}" || true
-  done
 }
 
 show_menu() {

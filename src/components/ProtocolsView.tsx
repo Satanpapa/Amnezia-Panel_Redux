@@ -15,8 +15,12 @@ import {
   Check,
   FileCode2,
   Wrench,
+  KeyRound,
+  RefreshCw,
+  Terminal,
 } from 'lucide-react';
 import { translations, type Lang } from '../i18n/translations.ts';
+import { apiRequest } from '../lib/api.ts';
 import { protocolLabel } from '../lib/format.ts';
 import {
   sanitizeProtocolConfigLocal,
@@ -24,6 +28,7 @@ import {
 } from '../lib/wasmEngine.ts';
 import type {
   AwgParams,
+  ContainerRuntimeStatus,
   DnsPreset,
   ProtocolContainer,
   ProtocolType,
@@ -55,6 +60,7 @@ interface ProtocolsViewProps {
     },
   ) => Promise<void>;
   onRotateAwg: (id: string, version: AwgParams['protocolVersion']) => Promise<void>;
+  onProvisionHpk: (id: string) => Promise<void>;
   onDeployContainer: (payload: {
     type: ProtocolType;
     listenPort: number;
@@ -86,6 +92,7 @@ export function ProtocolsView({
   onToggleContainer,
   onSaveContainer,
   onRotateAwg,
+  onProvisionHpk,
   onDeployContainer,
   onDeleteContainer,
 }: ProtocolsViewProps) {
@@ -108,12 +115,30 @@ export function ProtocolsView({
   const [wasmSanitized, setWasmSanitized] = useState<SanitizedConfigResult | null>(null);
   const [showLivePreview, setShowLivePreview] = useState(true);
   const [copiedConf, setCopiedConf] = useState(false);
+  const [provisioningHpk, setProvisioningHpk] = useState(false);
+  const [runtimeStatus, setRuntimeStatus] = useState<ContainerRuntimeStatus | null>(null);
+  const [loadingRuntime, setLoadingRuntime] = useState(false);
+  const [showRuntimeLogs, setShowRuntimeLogs] = useState(false);
 
   const [showDeployModal, setShowDeployModal] = useState(false);
   const [newType, setNewType] = useState<ProtocolType>('amnezia-awg');
   const [newPort, setNewPort] = useState('41821');
   const [newSubnet, setNewSubnet] = useState('');
   const [newAwgVer, setNewAwgVer] = useState<'1.5' | '2.0' | '3.x'>('3.x');
+
+  const fetchRuntimeStatus = async (containerId: string) => {
+    setLoadingRuntime(true);
+    try {
+      const data = await apiRequest<ContainerRuntimeStatus>(
+        `/api/containers/${containerId}/runtime`,
+      );
+      setRuntimeStatus(data);
+    } catch {
+      setRuntimeStatus(null);
+    } finally {
+      setLoadingRuntime(false);
+    }
+  };
 
   useEffect(() => {
     if (!active) return;
@@ -129,6 +154,7 @@ export function ProtocolsView({
     setAwg(active.awgParams ? { ...active.awgParams } : undefined);
     setOvpn(active.openVpnParams ? { ...active.openVpnParams } : undefined);
     setValidationError(null);
+    void fetchRuntimeStatus(active.id);
   }, [active]);
 
   useEffect(() => {
@@ -932,12 +958,12 @@ export function ProtocolsView({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
                     <div>
                       <label className="block text-[11px] font-mono text-slate-400 mb-1">
-                        ContentPaddingAddition (B)
+                        ContentPaddingAddition (0–65535 B)
                       </label>
                       <input
                         type="number"
                         min={0}
-                        max={512}
+                        max={65535}
                         value={awg.contentPaddingAddition ?? 0}
                         onChange={(e) =>
                           setAwg({ ...awg, contentPaddingAddition: Number(e.target.value) })
@@ -965,6 +991,60 @@ export function ProtocolsView({
                       />
                       <span className="font-mono">DisableCookies</span>
                     </label>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg bg-[#090D16] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
+                        <KeyRound className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span>HeaderProtectionKey (AWG 3.1)</span>
+                        <span
+                          className={`font-mono text-[11px] font-semibold ${
+                            active.awgHeaderProtectionKeyConfigured
+                              ? 'text-emerald-400'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {active.awgHeaderProtectionKeyConfigured
+                            ? lang === 'ru'
+                              ? '· Активен (HPK1 AES-GCM)'
+                              : '· Provisioned (HPK1 AES-GCM)'
+                            : lang === 'ru'
+                              ? '· Не выпущен'
+                              : '· Not provisioned'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        {lang === 'ru'
+                          ? 'Одноразовый выпуск: защищает заголовки пакетов и требует S1..S4 ≥ 12 (откат на AWG 1.5/2.0 блокируется).'
+                          : 'One-time provisioning: protects packet headers and enforces S1..S4 ≥ 12 (downgrade below AWG 3.x locked).'}
+                      </p>
+                    </div>
+
+                    {!active.awgHeaderProtectionKeyConfigured && (
+                      <button
+                        type="button"
+                        disabled={provisioningHpk}
+                        onClick={async () => {
+                          setProvisioningHpk(true);
+                          try {
+                            await onProvisionHpk(active.id);
+                          } finally {
+                            setProvisioningHpk(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-semibold text-cyan-200 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>
+                          {provisioningHpk
+                            ? '...'
+                            : lang === 'ru'
+                              ? 'Выпустить HPK'
+                              : 'Provision HPK'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -1040,6 +1120,85 @@ export function ProtocolsView({
             {showLivePreview && (
               <pre className="p-4 text-xs font-mono text-slate-300 overflow-x-auto max-h-64 leading-relaxed">
                 {liveConfPreview}
+              </pre>
+            )}
+          </div>
+
+          {/* Live Docker Runtime & Logs Inspection */}
+          <div className="rounded-xl bg-[#090D16] border border-slate-800 overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="inline-flex items-center gap-2 font-medium text-slate-200">
+                  <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>
+                    {lang === 'ru' ? 'Live-состояние Docker и логи' : 'Live Docker Runtime & Logs'}
+                  </span>
+                </span>
+                {runtimeStatus && (
+                  <span className="inline-flex items-center gap-3 font-mono tabular-nums text-[11px] text-slate-400">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          runtimeStatus.dockerRunning
+                            ? 'bg-emerald-400'
+                            : runtimeStatus.runtimeMode === 'sandbox'
+                              ? 'bg-slate-500'
+                              : 'bg-amber-400'
+                        }`}
+                      />
+                      <span className={runtimeStatus.dockerRunning ? 'text-emerald-300' : 'text-slate-400'}>
+                        {runtimeStatus.dockerRunning
+                          ? 'Running'
+                          : runtimeStatus.runtimeMode === 'sandbox'
+                            ? 'Sandbox'
+                            : runtimeStatus.dockerExists
+                              ? 'Stopped'
+                              : 'Not created'}
+                      </span>
+                    </span>
+                    <span>
+                      UDP/{runtimeStatus.boundUdpPort ?? active.listenPort}
+                    </span>
+                    <span>
+                      Peers: {runtimeStatus.loadedPeersCount} · Handshakes: {runtimeStatus.activeHandshakesCount}
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void fetchRuntimeStatus(active.id)}
+                  disabled={loadingRuntime}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingRuntime ? 'animate-spin' : ''}`} />
+                  <span>{lang === 'ru' ? 'Обновить' : 'Refresh'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRuntimeLogs((prev) => !prev)}
+                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 transition-colors"
+                >
+                  {showRuntimeLogs
+                    ? lang === 'ru'
+                      ? 'Скрыть логи'
+                      : 'Hide logs'
+                    : lang === 'ru'
+                      ? 'Логи (25)'
+                      : 'Logs (25)'}
+                </button>
+              </div>
+            </div>
+
+            {showRuntimeLogs && (
+              <pre className="p-4 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-56 leading-relaxed">
+                {runtimeStatus && runtimeStatus.recentLogs.length > 0
+                  ? runtimeStatus.recentLogs.join('\n')
+                  : lang === 'ru'
+                    ? 'Логов контейнера пока нет (в sandbox или контейнер ещё не запущен).'
+                    : 'No container logs yet (sandbox mode or container not started).'}
               </pre>
             )}
           </div>
