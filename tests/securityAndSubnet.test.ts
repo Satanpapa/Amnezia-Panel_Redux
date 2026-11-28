@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
+  decryptBackupArchive,
   decryptSecretAtRest,
+  encryptBackupArchive,
   encryptSecretAtRest,
   isEncryptedEnvelope,
   randomizeAwgParams,
@@ -107,4 +109,31 @@ test('AWG 3.1 padding, CPS budget, S1+56!=S2, and HeaderProtectionKey constraint
     validateHpkConstraints({ ...params3x, S4: 8 }, true) || '',
     /at least 12/,
   );
+});
+
+test('AMB1 encrypted backup archive roundtrip, wrong passphrase, and tamper rejection', () => {
+  const snapshot = JSON.stringify({
+    version: 1,
+    containers: [{ id: 'c1', name: 'amnezia-awg', privateKey: 'secret-priv' }],
+    clients: [{ id: 'cl1', name: 'laptop', privateKey: 'peer-priv' }],
+  });
+
+  const archive = encryptBackupArchive(snapshot, 'SuperSecretPassphrase!123');
+  assert.ok(archive.startsWith('AMB1:'));
+  assert.equal(decryptBackupArchive(archive, 'SuperSecretPassphrase!123'), snapshot);
+
+  // Short passphrase rejected
+  assert.throws(() => encryptBackupArchive(snapshot, 'short'), /at least 6/i);
+
+  // Wrong passphrase fails GCM authentication
+  assert.throws(() => decryptBackupArchive(archive, 'WrongPassphrase!123'));
+
+  // Malformed prefix rejected
+  assert.throws(() => decryptBackupArchive('NOT_AMB1:foo:bar:baz', 'SuperSecretPassphrase!123'), /Invalid backup format/i);
+
+  // Tampered ciphertext rejected
+  const parts = archive.split(':');
+  const flipped = parts[4].slice(0, -2) + (parts[4].endsWith('AA') ? 'BB' : 'AA');
+  parts[4] = flipped;
+  assert.throws(() => decryptBackupArchive(parts.join(':'), 'SuperSecretPassphrase!123'));
 });

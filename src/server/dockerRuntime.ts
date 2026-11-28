@@ -620,6 +620,12 @@ function checkSelfCapNetAdmin(): boolean {
 export async function collectHostPreflight(): Promise<HostPreflightReport> {
   const hasTunDevice = fs.existsSync('/dev/net/tun');
   const dockerSocketConnected = await detectDockerAvailable();
+  let ipForwardEnabled = false;
+  try {
+    ipForwardEnabled = fs.readFileSync('/proc/sys/net/ipv4/ip_forward', 'utf8').trim() === '1';
+  } catch {
+    ipForwardEnabled = false;
+  }
   let vpnNodeImageReady = false;
   if (dockerSocketConnected) {
     try {
@@ -634,6 +640,7 @@ export async function collectHostPreflight(): Promise<HostPreflightReport> {
   return {
     hasTunDevice,
     hasCapNetAdmin,
+    ipForwardEnabled,
     dockerSocketConnected,
     vpnNodeImageReady,
     masterKeyProtected: hasConfiguredMasterKey(getLocalDataDir()),

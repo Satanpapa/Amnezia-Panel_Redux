@@ -487,6 +487,19 @@ export default function App() {
                       lang === 'ru' ? `Ссылка /sub для ${cli.name} скопирована` : `Copied /sub URL for ${cli.name}`,
                     );
                   }}
+                  onCopyAllSubs={(list) => {
+                    const text = list
+                      .map((cli) => `${cli.name}: ${window.location.origin}/sub/${cli.subscriptionToken}`)
+                      .join('\n');
+                    void runAction(
+                      async () => {
+                        await navigator.clipboard.writeText(text);
+                      },
+                      lang === 'ru'
+                        ? `Скопировано ${list.length} /sub ссылок`
+                        : `Copied ${list.length} /sub URLs`,
+                    );
+                  }}
                   onCopyVpnUri={(cli) => {
                     void runAction(
                       async () => {
@@ -504,6 +517,18 @@ export default function App() {
                       });
                       await fetchDashboard();
                     })
+                  }
+                  onEditClient={(clientId, payload) =>
+                    runAction(
+                      async () => {
+                        await apiRequest(`/api/clients/${clientId}`, {
+                          method: 'PATCH',
+                          body: JSON.stringify(payload),
+                        });
+                        await fetchDashboard();
+                      },
+                      lang === 'ru' ? 'Параметры клиента обновлены' : 'Client settings updated',
+                    )
                   }
                   onRotateKeys={(cli) =>
                     void runAction(
@@ -769,6 +794,47 @@ export default function App() {
                       lang === 'ru' ? 'Пароль обновлён' : 'Password updated',
                     )
                   }
+                  onExportBackup={(passphrase) =>
+                    runAction(
+                      async () => {
+                        const res = await apiRequest<{ fileName: string; archive: string }>(
+                          '/api/backup/export',
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({ passphrase }),
+                          },
+                        );
+                        const blob = new Blob([res.archive], { type: 'text/plain;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = res.fileName;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      },
+                      lang === 'ru' ? 'Зашифрованный бэкап .amzbak сохранён' : 'Encrypted .amzbak backup downloaded',
+                    )
+                  }
+                  onRestoreBackup={(archive, passphrase) =>
+                    runAction(
+                      async () => {
+                        const res = await apiRequest<{
+                          ok: boolean;
+                          containersRestored: number;
+                          clientsRestored: number;
+                        }>('/api/backup/restore', {
+                          method: 'POST',
+                          body: JSON.stringify({ archive, passphrase }),
+                        });
+                        await fetchDashboard();
+                        showToast(
+                          lang === 'ru'
+                            ? `Восстановлено: ${res.containersRestored} конт., ${res.clientsRestored} пиров`
+                            : `Restored ${res.containersRestored} containers & ${res.clientsRestored} peers`,
+                        );
+                      },
+                    )
+                  }
                 />
               )}
             </>
@@ -790,6 +856,23 @@ export default function App() {
               await fetchDashboard();
               setShareClient(created);
               showToast(lang === 'ru' ? `Клиент ${created.name} создан` : `Created ${created.name}`);
+            });
+          }}
+          onCreateBatch={async (payload) => {
+            await runAction(async () => {
+              const res = await apiRequest<{ count: number; clients: VpnClient[] }>(
+                '/api/clients/bulk',
+                {
+                  method: 'POST',
+                  body: JSON.stringify(payload),
+                },
+              );
+              await fetchDashboard();
+              showToast(
+                lang === 'ru'
+                  ? `Создано ${res.count} клиентов и синхронизировано в WireGuard`
+                  : `Provisioned ${res.count} peers and synced WireGuard`,
+              );
             });
           }}
         />

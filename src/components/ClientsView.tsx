@@ -9,6 +9,9 @@ import {
   Users,
   Link2,
   KeyRound,
+  Pencil,
+  X,
+  Copy,
 } from 'lucide-react';
 import { translations, type Lang } from '../i18n/translations.ts';
 import { formatBytes, formatRelativeDate, protocolLabel } from '../lib/format.ts';
@@ -21,8 +24,18 @@ interface ClientsViewProps {
   onAddClient: () => void;
   onShareClient: (client: VpnClient) => void;
   onCopySubLink: (client: VpnClient) => void;
+  onCopyAllSubs: (clients: VpnClient[]) => void;
   onCopyVpnUri: (client: VpnClient) => void;
   onToggleClient: (client: VpnClient) => void;
+  onEditClient: (
+    clientId: string,
+    payload: {
+      name: string;
+      note: string;
+      trafficLimitGb: number | null;
+      expiresDays?: number | null;
+    },
+  ) => Promise<void>;
   onRotateKeys: (client: VpnClient) => void;
   onResetTraffic: (client: VpnClient) => void;
   onDeleteClient: (client: VpnClient) => void;
@@ -37,8 +50,10 @@ export function ClientsView({
   onAddClient,
   onShareClient,
   onCopySubLink,
+  onCopyAllSubs,
   onCopyVpnUri,
   onToggleClient,
+  onEditClient,
   onRotateKeys,
   onResetTraffic,
   onDeleteClient,
@@ -48,6 +63,12 @@ export function ClientsView({
   const [protocolFilter, setProtocolFilter] = useState<'all' | ProtocolType>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [editingClient, setEditingClient] = useState<VpnClient | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [editLimitGb, setEditLimitGb] = useState('0');
+  const [editExpireMode, setEditExpireMode] = useState<'keep' | 'never' | '7' | '30' | '90'>('keep');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -106,6 +127,61 @@ export function ClientsView({
     { id: 'outdated', label: t.statusOutdated },
   ];
 
+  const summaryStats = useMemo(() => {
+    const now = Date.now();
+    let liveOnline = 0;
+    let quotaDisabled = 0;
+    let outdated = 0;
+    for (const cli of clients) {
+      if (cli.enabled && cli.lastHandshakeAt) {
+        const age = now - Date.parse(cli.lastHandshakeAt);
+        if (age >= 0 && age <= 180_000) liveOnline++;
+      }
+      if (cli.quotaExceededAt) quotaDisabled++;
+      const cnt = containerMap.get(cli.containerId);
+      if (cnt && cli.configRevisionSynced < cnt.configRevision) outdated++;
+    }
+    return {
+      total: clients.length,
+      liveOnline,
+      quotaDisabled,
+      outdated,
+    };
+  }, [clients, containerMap]);
+
+  const openEditModal = (cli: VpnClient) => {
+    setEditingClient(cli);
+    setEditName(cli.name);
+    setEditNote(cli.note || '');
+    setEditLimitGb(cli.trafficLimitGb ? String(cli.trafficLimitGb) : '0');
+    setEditExpireMode('keep');
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingClient || !editName.trim()) return;
+    setSavingEdit(true);
+    try {
+      const limitVal = Number(editLimitGb);
+      const payload: {
+        name: string;
+        note: string;
+        trafficLimitGb: number | null;
+        expiresDays?: number | null;
+      } = {
+        name: editName.trim(),
+        note: editNote.trim(),
+        trafficLimitGb: limitVal > 0 ? limitVal : null,
+      };
+      if (editExpireMode === 'never') payload.expiresDays = null;
+      else if (editExpireMode !== 'keep') payload.expiresDays = Number(editExpireMode);
+      await onEditClient(editingClient.id, payload);
+      setEditingClient(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -116,14 +192,62 @@ export function ClientsView({
           <p className="text-sm text-slate-400 mt-1">{t.subtitle}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={onAddClient}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{translations[lang].topbar.newClient}</span>
-        </button>
+        <div className="flex items-center gap-2.5 shrink-0">
+          {filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onCopyAllSubs(filtered)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#121A2B] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+            >
+              <Copy className="w-3.5 h-3.5 text-cyan-400" />
+              <span>{lang === 'ru' ? `Копировать /sub (${filtered.length})` : `Copy /sub (${filtered.length})`}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onAddClient}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{translations[lang].topbar.newClient}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 bg-[#121A2B] border border-slate-800/80 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80">
+        <div className="px-5 py-3.5">
+          <div className="text-xs text-slate-400">{lang === 'ru' ? 'Всего пиров' : 'Total Peers'}</div>
+          <div className="font-mono tabular-nums text-xl font-semibold text-white mt-1">
+            {summaryStats.total}
+          </div>
+        </div>
+        <div className="px-5 py-3.5">
+          <div className="text-xs text-slate-400">{lang === 'ru' ? 'Online (< 3 мин)' : 'Online (< 3m)'}</div>
+          <div className="font-mono tabular-nums text-xl font-semibold text-emerald-400 mt-1">
+            {summaryStats.liveOnline}
+          </div>
+        </div>
+        <div className="px-5 py-3.5">
+          <div className="text-xs text-slate-400">{lang === 'ru' ? 'Отключены по квоте' : 'Quota Disabled'}</div>
+          <div
+            className={`font-mono tabular-nums text-xl font-semibold mt-1 ${
+              summaryStats.quotaDisabled > 0 ? 'text-red-400' : 'text-slate-300'
+            }`}
+          >
+            {summaryStats.quotaDisabled}
+          </div>
+        </div>
+        <div className="px-5 py-3.5">
+          <div className="text-xs text-slate-400">{lang === 'ru' ? 'Требуют /sub синка' : 'Outdated /sub'}</div>
+          <div
+            className={`font-mono tabular-nums text-xl font-semibold mt-1 ${
+              summaryStats.outdated > 0 ? 'text-amber-400' : 'text-slate-300'
+            }`}
+          >
+            {summaryStats.outdated}
+          </div>
+        </div>
       </div>
 
       {/* Filter & Search Toolbar */}
@@ -367,6 +491,15 @@ export function ClientsView({
 
                           <button
                             type="button"
+                            onClick={() => openEditModal(cli)}
+                            title={lang === 'ru' ? 'Редактировать клиента' : 'Edit Client'}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => onRotateKeys(cli)}
                             title={t.rotateKeys}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
@@ -398,6 +531,107 @@ export function ClientsView({
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {editingClient && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-[#121A2B] border border-slate-800 rounded-xl p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="font-display text-lg font-semibold text-white">
+                {lang === 'ru' ? 'Редактировать клиента' : 'Edit Client'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditingClient(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  {t.clientName}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090D16] border border-slate-800 text-sm text-white focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  {t.clientNote}
+                </label>
+                <input
+                  type="text"
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090D16] border border-slate-800 text-sm text-white focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    {t.trafficLimit}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editLimitGb}
+                    onChange={(e) => setEditLimitGb(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#090D16] border border-slate-800 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    {lang === 'ru' ? 'Срок действия' : 'Expiry Policy'}
+                  </label>
+                  <select
+                    value={editExpireMode}
+                    onChange={(e) =>
+                      setEditExpireMode(e.target.value as 'keep' | 'never' | '7' | '30' | '90')
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#090D16] border border-slate-800 text-sm text-white focus:outline-none focus:border-cyan-500"
+                  >
+                    <option value="keep">
+                      {lang === 'ru' ? 'Без изменений' : 'Keep Current'}
+                    </option>
+                    <option value="never">
+                      {lang === 'ru' ? 'Бессрочно' : 'Never Expires'}
+                    </option>
+                    <option value="7">{lang === 'ru' ? '+7 дней' : '7 days from now'}</option>
+                    <option value="30">{lang === 'ru' ? '+30 дней' : '30 days from now'}</option>
+                    <option value="90">{lang === 'ru' ? '+90 дней' : '90 days from now'}</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingClient(null)}
+                  className="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit || !editName.trim()}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 disabled:opacity-50"
+                >
+                  {savingEdit ? '...' : lang === 'ru' ? 'Сохранить' : 'Save'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

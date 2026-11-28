@@ -91,10 +91,52 @@ export function resolveMasterKey(dataDir?: string): { key: Buffer; source: 'env'
 
 export function hasConfiguredMasterKey(dataDir?: string): boolean {
   const envHex = process.env.WIREGUARD_MASTER_KEY?.trim();
-  if (envHex && /^[0-9a-fA-F]{64}$/.test(envHex)) return true;
+  if (envHex) return true;
   const baseDir = dataDir || path.resolve(process.cwd(), process.env.PANEL_DATA_DIR || 'data');
   const keyFile = path.join(baseDir, '.master.key');
   return fs.existsSync(keyFile);
+}
+
+export function encryptBackupArchive(plaintextJson: string, passphrase: string): string {
+  const cleanPass = passphrase.trim();
+  if (cleanPass.length < 6) {
+    throw new Error('Backup passphrase must be at least 6 characters.');
+  }
+  const salt = crypto.randomBytes(16);
+  const key = crypto.scryptSync(cleanPass, salt, 32);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from('AMB1', 'utf8'));
+  const compressed = zlib.deflateSync(Buffer.from(plaintextJson, 'utf8'));
+  const ciphertext = Buffer.concat([cipher.update(compressed), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `AMB1:${salt.toString('base64url')}:${iv.toString('base64url')}:${tag.toString('base64url')}:${ciphertext.toString('base64url')}`;
+}
+
+export function decryptBackupArchive(archiveText: string, passphrase: string): string {
+  const cleanPass = passphrase.trim();
+  if (cleanPass.length < 6) {
+    throw new Error('Backup passphrase must be at least 6 characters.');
+  }
+  const trimmed = archiveText.trim();
+  if (!trimmed.startsWith('AMB1:')) {
+    throw new Error('Invalid backup format: expected AMB1 encrypted archive.');
+  }
+  const parts = trimmed.split(':');
+  if (parts.length !== 5) {
+    throw new Error('Malformed AMB1 backup envelope.');
+  }
+  const [, saltB64, ivB64, tagB64, dataB64] = parts;
+  const salt = Buffer.from(saltB64, 'base64url');
+  const iv = Buffer.from(ivB64, 'base64url');
+  const tag = Buffer.from(tagB64, 'base64url');
+  const data = Buffer.from(dataB64, 'base64url');
+  const key = crypto.scryptSync(cleanPass, salt, 32);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAAD(Buffer.from('AMB1', 'utf8'));
+  decipher.setAuthTag(tag);
+  const compressed = Buffer.concat([decipher.update(data), decipher.final()]);
+  return zlib.inflateSync(compressed).toString('utf8');
 }
 
 export function encryptSecretAtRest(

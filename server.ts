@@ -12,7 +12,9 @@ import {
   buildAmneziaJsonBundle,
   buildOpenVpnConfText,
   buildWgConfText,
+  decryptBackupArchive,
   encodeAmneziaVpnUri,
+  encryptBackupArchive,
   generateCloakUid,
   generateHeaderProtectionKey,
   generatePresharedKey,
@@ -348,6 +350,30 @@ function enforceMonthlyQuotas(
   return { disabledIds, warnedIds, newNotifications, didResetMonth };
 }
 
+function enforceExpiredClients(db: PanelDatabase): string[] {
+  const nowMs = Date.now();
+  const expiredIds: string[] = [];
+  for (const cli of db.clients) {
+    if (cli.enabled && cli.expiresAt && new Date(cli.expiresAt).getTime() <= nowMs) {
+      cli.enabled = false;
+      expiredIds.push(cli.id);
+      db.updateHistory.unshift({
+        id: `upd-${crypto.randomUUID().slice(0, 8)}`,
+        type: 'client_disabled',
+        target: cli.name,
+        summary: `Subscription expired · automatically revoked peer (${cli.assignedIp})`,
+        status: 'success',
+        timestamp: new Date(nowMs).toISOString(),
+      });
+    }
+  }
+  if (expiredIds.length > 0) {
+    if (db.updateHistory.length > 50) db.updateHistory.length = 50;
+    saveDatabase(db);
+  }
+  return expiredIds;
+}
+
 async function startServer() {
   const hasDocker = await detectDockerAvailable();
   const runtimeMode: 'docker' | 'sandbox' = hasDocker ? 'docker' : 'sandbox';
@@ -356,14 +382,16 @@ async function startServer() {
     void syncAllContainersRuntime(initialDb);
   }
 
-  // Background traffic polling (live Docker dump or sandbox simulation) + periodic monthly quota check
+  // Background traffic polling (live Docker dump or sandbox simulation) + periodic monthly quota & expiry check
   setInterval(async () => {
     const db = loadDatabase(runtimeMode);
     if (db.settings.runtimeMode !== 'sandbox') {
       const statsDirty = await collectLivePeerStats(db);
       const quotaRes = enforceMonthlyQuotas(db);
-      if (quotaRes.disabledIds.length > 0) {
-        const disabledSet = new Set(quotaRes.disabledIds);
+      const expiredIds = enforceExpiredClients(db);
+      const disabledIds = [...new Set([...quotaRes.disabledIds, ...expiredIds])];
+      if (disabledIds.length > 0) {
+        const disabledSet = new Set(disabledIds);
         const affectedContainerIds = new Set(
           db.clients.filter((c) => disabledSet.has(c.id)).map((c) => c.containerId),
         );
@@ -388,6 +416,7 @@ async function startServer() {
       }
     }
     enforceMonthlyQuotas(db);
+    enforceExpiredClients(db);
     const now = new Date();
     const label = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const last = db.trafficSeries[db.trafficSeries.length - 1];
@@ -405,7 +434,7 @@ async function startServer() {
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   app.use((req, res, next) => {
     const db = loadDatabase(runtimeMode);
@@ -787,6 +816,15 @@ async function startServer() {
       res.status(400).json({ error: 'Port must be between 1 and 65535.' });
       return;
     }
+    const portConflict = db.containers.find(
+      (existing) => existing.transport === defaults.transport && existing.listenPort === port,
+    );
+    if (portConflict) {
+      res.status(409).json({
+        error: `Port ${defaults.transport.toUpperCase()}/${port} is already assigned to ${portConflict.name}.`,
+      });
+      return;
+    }
 
     const subnetIndex = db.containers.length + 1;
     const candidateSubnet = subnet?.trim() || `10.8.${10 + subnetIndex}.0/24`;
@@ -901,6 +939,18 @@ async function startServer() {
       const p = Number(body.listenPort);
       if (!Number.isInteger(p) || p < 1 || p > 65535) {
         res.status(400).json({ error: 'Invalid port number.' });
+        return;
+      }
+      const portConflict = db.containers.find(
+        (existing) =>
+          existing.id !== container.id &&
+          existing.transport === container.transport &&
+          existing.listenPort === p,
+      );
+      if (portConflict) {
+        res.status(409).json({
+          error: `Port ${container.transport.toUpperCase()}/${p} is already assigned to ${portConflict.name}.`,
+        });
         return;
       }
       container.listenPort = p;
@@ -1207,6 +1257,89 @@ async function startServer() {
     res.status(201).json(sanitizeClientForList(client));
   });
 
+  app.post('/api/clients/bulk', requireAuth, async (req, res) => {
+    const db = loadDatabase(runtimeMode);
+    const { prefix, count, note, containerId, trafficLimitGb, expiresDays } = req.body as {
+      prefix?: string;
+      count?: number;
+      note?: string;
+      containerId?: string;
+      trafficLimitGb?: number | null;
+      expiresDays?: number | null;
+    };
+
+    const cleanPrefix = typeof prefix === 'string' ? prefix.trim() : '';
+    const batchCount = Number(count);
+    if (!cleanPrefix || !Number.isInteger(batchCount) || batchCount < 1 || batchCount > 20) {
+      res.status(400).json({ error: 'Batch prefix is required and count must be between 1 and 20.' });
+      return;
+    }
+    const container = db.containers.find((c) => c.id === containerId);
+    if (!container) {
+      res.status(404).json({ error: 'Selected protocol container not found.' });
+      return;
+    }
+
+    const created: VpnClient[] = [];
+    const expiresAt =
+      expiresDays && expiresDays > 0
+        ? new Date(Date.now() + Number(expiresDays) * 86400 * 1000).toISOString()
+        : null;
+    const limitVal = trafficLimitGb && trafficLimitGb > 0 ? Number(trafficLimitGb) : null;
+    const nowIso = new Date().toISOString();
+
+    for (let i = 1; i <= batchCount; i++) {
+      const suffix = String(i).padStart(2, '0');
+      const assignedIp = allocateNextIp(db, container);
+      const keys = generateX25519KeyPair();
+      const cli: VpnClient = {
+        id: `cli-${crypto.randomUUID().slice(0, 8)}`,
+        name: batchCount === 1 ? cleanPrefix : `${cleanPrefix}-${suffix}`,
+        note: (note || '').trim(),
+        containerId: container.id,
+        enabled: true,
+        assignedIp,
+        publicKey: keys.publicKey,
+        privateKey: keys.privateKey,
+        presharedKey: generatePresharedKey(),
+        cloakUid:
+          container.type === 'openvpn-cloak' || container.type === 'openvpn'
+            ? generateCloakUid()
+            : undefined,
+        subscriptionToken: generateSubscriptionToken(),
+        configRevisionSynced: container.configRevision,
+        trafficLimitGb: limitVal,
+        rxBytes: 0,
+        txBytes: 0,
+        expiresAt,
+        lastHandshakeAt: null,
+        createdAt: nowIso,
+      };
+      db.clients.unshift(cli);
+      created.push(cli);
+    }
+
+    db.updateHistory.unshift({
+      id: `upd-${crypto.randomUUID().slice(0, 8)}`,
+      type: 'client_created',
+      target: `${cleanPrefix} (×${batchCount})`,
+      summary: `Batch-provisioned ${batchCount} peers on ${container.name}`,
+      status: 'success',
+      timestamp: nowIso,
+    });
+    if (db.updateHistory.length > 50) db.updateHistory.length = 50;
+    saveDatabase(db);
+    try {
+      await syncContainerRuntime(container, db.clients, { peerOnly: true });
+    } catch (err) {
+      console.error(`Failed syncing batch peers on ${container.name}:`, err);
+    }
+    res.status(201).json({
+      count: created.length,
+      clients: created.map(sanitizeClientForList),
+    });
+  });
+
   app.patch('/api/clients/:id', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const client = db.clients.find((c) => c.id === req.params.id);
@@ -1214,11 +1347,13 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
-    const { name, note, enabled, trafficLimitGb } = req.body as {
+    const { name, note, enabled, trafficLimitGb, expiresDays, expiresAt } = req.body as {
       name?: string;
       note?: string;
       enabled?: boolean;
       trafficLimitGb?: number | null;
+      expiresDays?: number | null;
+      expiresAt?: string | null;
     };
     if (typeof name === 'string' && name.trim()) client.name = name.trim();
     if (typeof note === 'string') client.note = note.trim();
@@ -1236,6 +1371,29 @@ async function startServer() {
           timestamp: new Date().toISOString(),
         });
         if (db.updateHistory.length > 50) db.updateHistory.length = 50;
+      }
+    }
+    if (expiresDays !== undefined) {
+      if (expiresDays === null || Number(expiresDays) <= 0) {
+        client.expiresAt = null;
+      } else {
+        const d = Number(expiresDays);
+        if (!Number.isFinite(d) || d > 3650) {
+          res.status(400).json({ error: 'expiresDays must be between 1 and 3650.' });
+          return;
+        }
+        client.expiresAt = new Date(Date.now() + d * 86400 * 1000).toISOString();
+      }
+    } else if (expiresAt !== undefined) {
+      if (expiresAt === null || expiresAt === '') {
+        client.expiresAt = null;
+      } else {
+        const parsed = Date.parse(expiresAt);
+        if (!Number.isFinite(parsed)) {
+          res.status(400).json({ error: 'Invalid expiresAt timestamp.' });
+          return;
+        }
+        client.expiresAt = new Date(parsed).toISOString();
       }
     }
     if (trafficLimitGb !== undefined) {
@@ -1299,13 +1457,14 @@ async function startServer() {
     res.json(sanitizeClientForList(client));
   });
 
-  app.post('/api/clients/:id/reset-traffic', requireAuth, (req, res) => {
+  app.post('/api/clients/:id/reset-traffic', requireAuth, async (req, res) => {
     const db = loadDatabase(runtimeMode);
     const client = db.clients.find((c) => c.id === req.params.id);
     if (!client) {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const wasDisabled = !client.enabled;
     client.rxBytes = 0;
     client.txBytes = 0;
     if (client.quotaExceededAt) {
@@ -1313,6 +1472,16 @@ async function startServer() {
       client.enabled = true;
     }
     saveDatabase(db);
+    if (wasDisabled && client.enabled) {
+      const container = db.containers.find((c) => c.id === client.containerId);
+      if (container) {
+        try {
+          await syncContainerRuntime(container, db.clients, { peerOnly: true });
+        } catch (err) {
+          console.error(`Failed re-enabling peer on ${container.name}:`, err);
+        }
+      }
+    }
     res.json(sanitizeClientForList(client));
   });
 
@@ -1485,6 +1654,9 @@ async function startServer() {
         container.installedVersion = container.latestVersion;
         container.updateAvailable = false;
         container.lastUpdatedAt = new Date().toISOString();
+        await syncContainerRuntime(container, db.clients).catch((err) => {
+          console.error(`Failed syncing updated container ${container.name}:`, err);
+        });
         db.updateHistory.unshift({
           id: `upd-${crypto.randomUUID().slice(0, 8)}`,
           type: 'container_update',
@@ -1500,6 +1672,89 @@ async function startServer() {
     res.json({
       containers: db.containers.map(sanitizeContainerForClient),
       updateHistory: db.updateHistory.slice(0, 20),
+    });
+  });
+
+  app.post('/api/backup/export', requireAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const { passphrase } = (req.body || {}) as { passphrase?: string };
+    if (typeof passphrase !== 'string' || passphrase.trim().length < 6) {
+      res.status(400).json({ error: 'Backup passphrase must be at least 6 characters.' });
+      return;
+    }
+    const db = loadDatabase(runtimeMode);
+    const payload = JSON.stringify({
+      format: 'amnezia-panel-backup-v1',
+      exportedAt: new Date().toISOString(),
+      database: db,
+    });
+    const archive = encryptBackupArchive(payload, passphrase);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    res.json({
+      fileName: `amnezia-panel-${dateStamp}.amzbak`,
+      archive,
+    });
+  });
+
+  app.post('/api/backup/restore', requireAuth, async (req, res) => {
+    const { archive, passphrase } = (req.body || {}) as {
+      archive?: string;
+      passphrase?: string;
+    };
+    if (typeof archive !== 'string' || !archive.trim() || typeof passphrase !== 'string' || passphrase.trim().length < 6) {
+      res.status(400).json({ error: 'Encrypted archive and passphrase (min 6 chars) are required.' });
+      return;
+    }
+    let parsed: { format?: string; database?: PanelDatabase };
+    try {
+      const jsonText = decryptBackupArchive(archive, passphrase);
+      parsed = JSON.parse(jsonText) as { format?: string; database?: PanelDatabase };
+    } catch {
+      res.status(400).json({ error: 'Failed to decrypt backup: check passphrase or file integrity.' });
+      return;
+    }
+    if (
+      parsed.format !== 'amnezia-panel-backup-v1' ||
+      !parsed.database ||
+      !Array.isArray(parsed.database.containers) ||
+      !Array.isArray(parsed.database.clients) ||
+      !parsed.database.settings
+    ) {
+      res.status(400).json({ error: 'Backup file structure is invalid or unsupported.' });
+      return;
+    }
+
+    const currentDb = loadDatabase(runtimeMode);
+    const restored: PanelDatabase = {
+      ...parsed.database,
+      auth: parsed.database.auth?.passwordHash ? parsed.database.auth : currentDb.auth,
+      settings: {
+        ...parsed.database.settings,
+        runtimeMode,
+      },
+    };
+    restored.updateHistory = [
+      {
+        id: `upd-${crypto.randomUUID().slice(0, 8)}`,
+        type: 'config_revision' as const,
+        target: 'Backup Restore',
+        summary: `Restored ${restored.containers.length} containers & ${restored.clients.length} peers from AMB1 archive`,
+        status: 'success' as const,
+        timestamp: new Date().toISOString(),
+      },
+      ...(restored.updateHistory || []),
+    ].slice(0, 50);
+
+    saveDatabase(restored);
+    if (runtimeMode === 'docker') {
+      await syncAllContainersRuntime(restored).catch((err) => {
+        console.error('Failed syncing containers after backup restore:', err);
+      });
+    }
+    res.json({
+      ok: true,
+      containersRestored: restored.containers.length,
+      clientsRestored: restored.clients.length,
     });
   });
 

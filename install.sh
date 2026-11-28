@@ -253,6 +253,15 @@ else
 fi
 
 mkdir -p "${INSTALL_DIR}/data"
+chmod 700 "${INSTALL_DIR}/data"
+
+# Enable IPv4 packet forwarding persistently so AmneziaWG / WireGuard / OpenVPN NAT routes traffic cleanly
+if [[ -w /proc/sys/net/ipv4/ip_forward ]]; then
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || echo 1 > /proc/sys/net/ipv4/ip_forward || true
+  if [[ -d /etc/sysctl.d ]]; then
+    printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/99-amnezia-panel.conf
+  fi
+fi
 
 # 3. Generate or update .env safely
 if [[ ! -f "${INSTALL_DIR}/.env" || "${CUSTOMIZED}" == "1" ]]; then

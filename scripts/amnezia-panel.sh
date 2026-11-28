@@ -82,6 +82,43 @@ update_panel_source() {
   compose_cmd up -d --build --remove-orphans
 }
 
+show_live_peers() {
+  local found=0
+  for cname in $(docker ps --filter "name=amnezia-" --format "{{.Names}}" | grep -v '^amnezia-panel$' || true); do
+    found=1
+    echo -e "${CYAN}=== ${cname} ===${NC}"
+    if docker exec "${cname}" sh -c 'command -v awg >/dev/null 2>&1 && awg show wg0 || (command -v wg >/dev/null 2>&1 && wg show wg0)' 2>/dev/null; then
+      true
+    else
+      echo "  (WireGuard/AWG interface wg0 inactive or OpenVPN container)"
+    fi
+    echo ""
+  done
+  if [[ "${found}" == "0" ]]; then
+    echo -e "${YELLOW}No running amnezia-* VPN runtime containers found.${NC}"
+  fi
+}
+
+backup_panel_data() {
+  local backup_dir="/root/amnezia-panel-backups"
+  local ts
+  ts=$(date +%Y%m%d-%H%M%S)
+  local archive="${backup_dir}/amnezia-panel-${ts}.tar.gz"
+  mkdir -p "${backup_dir}"
+  chmod 700 "${backup_dir}"
+  local targets=()
+  [[ -d "${INSTALL_DIR}/data" ]] && targets+=("data")
+  [[ -f "${ENV_FILE}" ]] && targets+=(".env")
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    echo -e "${RED}Nothing to back up in ${INSTALL_DIR}.${NC}"
+    return 1
+  fi
+  tar -czf "${archive}" -C "${INSTALL_DIR}" "${targets[@]}"
+  chmod 600 "${archive}"
+  echo -e "${GREEN}Backup created:${NC} ${archive}"
+  echo -e "${YELLOW}Note:${NC} Use the Web UI (Settings -> Encrypted Backup) for portable passphrase-protected .amzbak migration."
+}
+
 show_menu() {
   clear || true
   local port host base_path
@@ -101,13 +138,15 @@ show_menu() {
   echo "│  6. Set / Reset Admin Password                         │"
   echo "│  7. Change Panel Port                                  │"
   echo "│  8. Change Panel Base Path (3x-ui Secret Path)         │"
-  echo "│  9. Uninstall Amnezia Panel                            │"
+  echo "│  9. Show Live VPN Peers (awg / wg show)                │"
+  echo "│ 10. Create Local Data + .env Backup Tarball            │"
+  echo "│ 11. Uninstall Amnezia Panel                            │"
   echo "│  0. Exit                                               │"
   echo "└────────────────────────────────────────────────────────┘"
   echo -e "${NC}"
   echo -e "  URL: ${CYAN}http://${host}:${port}${base_path}${NC}"
   echo ""
-  read -rp "Select option [0-9]: " choice
+  read -rp "Select option [0-11]: " choice
 
   case "${choice}" in
     1)
@@ -166,6 +205,12 @@ show_menu() {
       fi
       ;;
     9)
+      show_live_peers
+      ;;
+    10)
+      backup_panel_data
+      ;;
+    11)
       read -rp "Remove Amnezia Panel and all local data? (y/N): " confirm
       if [[ "${confirm}" =~ ^[Yy]$ ]]; then
         compose_cmd down -v
@@ -189,7 +234,9 @@ if [[ $# -gt 0 ]]; then
     restart) compose_cmd restart ;;
     logs) compose_cmd logs -f --tail=100 ;;
     update) update_panel_source ;;
-    *) echo "Usage: amnezia-panel [status|restart|logs|update]" ;;
+    peers) show_live_peers ;;
+    backup) backup_panel_data ;;
+    *) echo "Usage: amnezia-panel [status|restart|logs|update|peers|backup]" ;;
   esac
 else
   while true; do

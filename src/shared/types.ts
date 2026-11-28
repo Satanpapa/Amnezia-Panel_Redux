@@ -141,6 +141,7 @@ export interface ProbeResult {
 export interface HostPreflightReport {
   hasTunDevice: boolean;
   hasCapNetAdmin: boolean;
+  ipForwardEnabled: boolean;
   dockerSocketConnected: boolean;
   vpnNodeImageReady: boolean;
   masterKeyProtected: boolean;

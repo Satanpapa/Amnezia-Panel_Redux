@@ -522,7 +522,7 @@ export function OverviewView({
         )}
 
         {diagnostics?.preflight && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-800/80 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 pt-2 border-t border-slate-800/80 text-xs">
             {(
               [
                 {
@@ -536,6 +536,12 @@ export function OverviewView({
                   ok: diagnostics.preflight.hasCapNetAdmin,
                   yes: 'OK',
                   no: lang === 'ru' ? 'Нет' : 'Missing',
+                },
+                {
+                  label: 'ip_forward',
+                  ok: diagnostics.preflight.ipForwardEnabled,
+                  yes: '1',
+                  no: '0',
                 },
                 {
                   label: 'Docker Socket',

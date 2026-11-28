@@ -155,7 +155,8 @@ export function ProtocolsView({
     setOvpn(active.openVpnParams ? { ...active.openVpnParams } : undefined);
     setValidationError(null);
     void fetchRuntimeStatus(active.id);
-  }, [active]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.id, active?.configRevision, active?.awgHeaderProtectionKeyConfigured]);
 
   useEffect(() => {
     if (!active) return;
