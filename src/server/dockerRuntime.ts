@@ -124,13 +124,18 @@ function getLocalDataDir(): string {
 function writeServerConfigFile(container: ProtocolContainer, clients: VpnClient[]): string {
   const safeId = container.id.replace(/[^a-zA-Z0-9_-]/g, '');
   const configDir = path.join(getLocalDataDir(), 'vpn-configs', safeId);
-  if (!fs.existsSync(configDir)) {
-    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(configDir, 0o700);
   }
   const confPath = path.join(configDir, 'wg0.conf');
   const tmpPath = `${confPath}.tmp`;
   const content = buildServerWgConfText(container, clients);
   fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    // Enforce permissions even when a stale temporary file already existed.
+    fs.chmodSync(tmpPath, 0o600);
+  }
   fs.renameSync(tmpPath, confPath);
   return safeId;
 }
