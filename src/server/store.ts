@@ -426,6 +426,18 @@ export function loadDatabase(runtimeMode: 'docker' | 'sandbox' = 'sandbox'): Pan
 
   const seeded = createSeedDatabase();
   seeded.settings.runtimeMode = runtimeMode;
+
+  // A live VPS must never publish demo VPN peers or start demo tunnels on first
+  // boot. Sample containers/clients are useful only in the isolated sandbox UI.
+  if (runtimeMode === 'docker') {
+    seeded.containers = [];
+    seeded.clients = [];
+    seeded.updateHistory = [];
+    seeded.quotaNotifications = [];
+    seeded.geoOrigins = [];
+    seeded.trafficSeries = [];
+  }
+
   memoryDb = seeded;
   saveDatabase(memoryDb);
   return memoryDb;
