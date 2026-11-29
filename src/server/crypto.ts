@@ -64,28 +64,68 @@ export function resolveMasterKey(dataDir?: string): { key: Buffer; source: 'env'
   }
 
   const baseDir = dataDir || path.resolve(process.cwd(), process.env.PANEL_DATA_DIR || 'data');
-  try {
-    if (!fs.existsSync(baseDir)) {
-      fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
-    }
-    const keyFile = path.join(baseDir, '.master.key');
-    if (fs.existsSync(keyFile)) {
-      const rawHex = fs.readFileSync(keyFile, 'utf8').trim();
-      if (/^[0-9a-fA-F]{64}$/.test(rawHex)) {
-        return { key: Buffer.from(rawHex, 'hex'), source: 'keyfile' };
-      }
-    }
+  const keyFile = path.join(baseDir, '.master.key');
 
-    const generatedHex = crypto.randomBytes(32).toString('hex');
-    const tmp = `${keyFile}.tmp`;
-    fs.writeFileSync(tmp, `${generatedHex}\n`, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, keyFile);
+  try {
+    fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(baseDir, 0o700);
+    }
+  } catch (error) {
+    throw new Error(
+      `Unable to prepare the private data directory for the master key: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+
+  // Never silently replace an existing but unreadable/corrupt key. Doing so would
+  // make every previously encrypted VPN key unrecoverable.
+  try {
+    const rawHex = fs.readFileSync(keyFile, 'utf8').trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(rawHex)) {
+      throw new Error('Master key file is malformed; refusing to replace it.');
+    }
+    if (process.platform !== 'win32') {
+      fs.chmodSync(keyFile, 0o600);
+    }
+    return { key: Buffer.from(rawHex, 'hex'), source: 'keyfile' };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error(
+        `Unable to read the existing master key safely: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  }
+
+  const generatedHex = crypto.randomBytes(32).toString('hex');
+  let fd: number | undefined;
+  try {
+    // wx prevents two panel processes from overwriting each other's key file.
+    fd = fs.openSync(keyFile, 'wx', 0o600);
+    fs.writeFileSync(fd, `${generatedHex}\\n`, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
     return { key: Buffer.from(generatedHex, 'hex'), source: 'keyfile' };
-  } catch {
-    return {
-      key: crypto.createHash('sha256').update(baseDir, 'utf8').digest(),
-      source: 'keyfile',
-    };
+  } catch (error) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore close failure */ }
+      try { fs.unlinkSync(keyFile); } catch { /* ignore cleanup failure */ }
+    }
+    // Another process may have created the key between our read and exclusive
+    // create. Read and validate that key rather than replacing it.
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      const rawHex = fs.readFileSync(keyFile, 'utf8').trim();
+      if (!/^[0-9a-fA-F]{64}$/.test(rawHex)) {
+        throw new Error('Concurrent master key creation produced an invalid key file.');
+      }
+      return { key: Buffer.from(rawHex, 'hex'), source: 'keyfile' };
+    }
+    throw new Error(
+      `Unable to create the master key file: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
   }
 }
 
