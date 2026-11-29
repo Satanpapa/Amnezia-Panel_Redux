@@ -22,8 +22,13 @@ RUN chmod +x /usr/local/bin/amnezia-agent
 COPY package.json package-lock.json* ./
 RUN npm install --legacy-peer-deps
 
-COPY . .
-RUN mkdir -p public/wasm
+COPY tsconfig.json vite.config.ts index.html server.ts metadata.json .env.example .dockerignore Dockerfile docker-compose.yml install.sh README.md ./
+COPY src ./src
+COPY src-rust ./src-rust
+COPY agent-rust ./agent-rust
+COPY scripts ./scripts
+COPY vpn-node ./vpn-node
+RUN rm -rf src/wasm/target agent-rust/target src-rust/target && mkdir -p public/wasm
 COPY --from=rust-builder /build/src/wasm/target/wasm32-unknown-unknown/release/amnezia_wasm.wasm public/wasm/amnezia_wasm.wasm
 RUN npm run build
 

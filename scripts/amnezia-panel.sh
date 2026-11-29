@@ -64,6 +64,7 @@ set_env_var() {
 update_panel_source() {
   if [[ -d "${INSTALL_DIR}/.git" ]]; then
     git -C "${INSTALL_DIR}" pull --rebase
+    git -C "${INSTALL_DIR}" clean -fd -e /data -e /.env -e /.bundle_url
   elif [[ -f "${INSTALL_DIR}/.bundle_url" ]]; then
     local bundle_url
     bundle_url=$(cat "${INSTALL_DIR}/.bundle_url")

@@ -102,14 +102,20 @@ install_docker() {
   fi
 
   if ! docker compose version &>/dev/null && ! command -v docker-compose &>/dev/null; then
-    log_info "Installing Docker Compose v2 plugin..."
+    log_info "Installing Docker Compose v2 & Buildx plugins..."
     if command -v apt-get &>/dev/null; then
-      apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || true
+      apt-get install -y -qq docker-compose-plugin docker-buildx-plugin >/dev/null 2>&1 || true
     elif command -v dnf &>/dev/null; then
-      dnf install -y -q docker-compose-plugin >/dev/null 2>&1 || true
+      dnf install -y -q docker-compose-plugin docker-buildx-plugin >/dev/null 2>&1 || true
     fi
     if ! docker compose version &>/dev/null; then
       install_compose_plugin_binary || log_warn "Could not install Compose plugin; will use direct docker build/run."
+    fi
+  elif ! docker buildx version &>/dev/null; then
+    if command -v apt-get &>/dev/null; then
+      apt-get install -y -qq docker-buildx-plugin >/dev/null 2>&1 || true
+    elif command -v dnf &>/dev/null; then
+      dnf install -y -q docker-buildx-plugin >/dev/null 2>&1 || true
     fi
   fi
 
@@ -222,6 +228,7 @@ if [[ -n "${CLONE_URL}" ]]; then
     git -C "${INSTALL_DIR}" remote set-url origin "${CLONE_URL}" || true
     git -C "${INSTALL_DIR}" fetch origin "${BRANCH}"
     git -C "${INSTALL_DIR}" reset --hard "origin/${BRANCH}"
+    git -C "${INSTALL_DIR}" clean -fd -e /data -e /.env -e /.bundle_url
   else
     log_info "Cloning ${CLONE_URL} (${BRANCH}) into ${INSTALL_DIR}..."
     TMP_BACKUP=""

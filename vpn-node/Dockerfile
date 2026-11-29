@@ -1,5 +1,6 @@
-# Stage 1: Build userspace AmneziaWG-Go (supports AWG 1.0, 1.5, 2.0)
-FROM golang:1.23-alpine AS awg-go-builder
+# Stage 1: Build userspace AmneziaWG-Go (supports AWG 1.0, 1.5, 2.0, 3.x)
+FROM golang:alpine AS awg-go-builder
+ENV GOTOOLCHAIN=auto
 RUN apk add --no-cache git
 RUN git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-go.git /src/amneziawg-go
 WORKDIR /src/amneziawg-go
