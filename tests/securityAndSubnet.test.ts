@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { getLiveRuntimeUnsupportedMessage } from '../src/server/protocolSupport.ts';
 import {
   decryptBackupArchive,
   decryptSecretAtRest,
@@ -256,4 +257,18 @@ test('live Docker first boot starts with no demo containers or client peers', ()
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('live runtime capability guard allows WG/AWG and rejects preview-only protocols', () => {
+  assert.equal(getLiveRuntimeUnsupportedMessage('docker', 'amnezia-awg'), null);
+  assert.equal(getLiveRuntimeUnsupportedMessage('docker', 'wireguard'), null);
+  assert.equal(getLiveRuntimeUnsupportedMessage('sandbox', 'openvpn'), null);
+  assert.match(
+    getLiveRuntimeUnsupportedMessage('docker', 'openvpn') || '',
+    /HTTP|OpenVPN|server PKI/i,
+  );
+  assert.match(
+    getLiveRuntimeUnsupportedMessage('docker', 'openvpn-cloak') || '',
+    /Cloak|OpenVPN|runtime/i,
+  );
 });
