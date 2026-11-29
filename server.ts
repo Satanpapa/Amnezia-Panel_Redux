@@ -435,7 +435,7 @@ async function startServer() {
 
   const app = express();
   const configuredProxyHops = process.env.TRUST_PROXY_HOPS?.trim() || '0';
-  const proxyHops = /^\\d+$/.test(configuredProxyHops) ? Number(configuredProxyHops) : 0;
+  const proxyHops = /^\d+$/.test(configuredProxyHops) ? Number(configuredProxyHops) : 0;
   app.set(
     'trust proxy',
     Number.isInteger(proxyHops) && proxyHops >= 0 && proxyHops <= 5 ? proxyHops : false,
