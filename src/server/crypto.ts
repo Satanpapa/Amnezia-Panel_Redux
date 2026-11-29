@@ -103,7 +103,7 @@ export function resolveMasterKey(dataDir?: string): { key: Buffer; source: 'env'
   try {
     // wx prevents two panel processes from overwriting each other's key file.
     fd = fs.openSync(keyFile, 'wx', 0o600);
-    fs.writeFileSync(fd, `${generatedHex}\\n`, 'utf8');
+    fs.writeFileSync(fd, `${generatedHex}\n`, 'utf8');
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
