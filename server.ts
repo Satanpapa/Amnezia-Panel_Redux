@@ -53,6 +53,7 @@ import {
   recordRequestGeoMetadata,
   resolveGatewayGeo,
 } from './src/server/geoMetadata.ts';
+import { getLiveRuntimeUnsupportedMessage } from './src/server/protocolSupport.ts';
 import type {
   AwgParams,
   ClientExportBundle,
@@ -73,18 +74,12 @@ function requireLiveProtocolSupport(
   runtimeMode: 'docker' | 'sandbox',
   type: ProtocolType,
 ): boolean {
-  if (
-    runtimeMode === 'docker' &&
-    type !== 'amnezia-awg' &&
-    type !== 'wireguard'
-  ) {
-    res.status(501).json({
-      error: `${type} is not available in the live Docker runtime yet. Live deployment currently supports AmneziaWG and WireGuard; OpenVPN/Cloak remains preview-only until its server PKI and runtime lifecycle are implemented.`,
-    });
-    return false;
-  }
-  return true;
+  const error = getLiveRuntimeUnsupportedMessage(runtimeMode, type);
+  if (!error) return true;
+  res.status(501).json({ error });
+  return false;
 }
+
 
 
 function getOriginFromRequest(req: Request): string {
