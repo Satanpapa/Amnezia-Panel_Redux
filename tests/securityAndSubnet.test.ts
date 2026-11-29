@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   decryptBackupArchive,
   decryptSecretAtRest,
@@ -8,6 +11,7 @@ import {
   encryptSecretAtRest,
   isEncryptedEnvelope,
   randomizeAwgParams,
+  resolveMasterKey,
   validateAwgParams,
   validateHpkConstraints,
 } from '../src/server/crypto.ts';
@@ -136,4 +140,39 @@ test('AMB1 encrypted backup archive roundtrip, wrong passphrase, and tamper reje
   const flipped = parts[4].slice(0, -2) + (parts[4].endsWith('AA') ? 'BB' : 'AA');
   parts[4] = flipped;
   assert.throws(() => decryptBackupArchive(parts.join(':'), 'SuperSecretPassphrase!123'));
+});
+
+test('master key is persisted securely and a malformed key is never silently replaced', () => {
+  const previousMasterKey = process.env.WIREGUARD_MASTER_KEY;
+  delete process.env.WIREGUARD_MASTER_KEY;
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amnezia-panel-key-test-'));
+  const validDir = path.join(tempRoot, 'valid');
+  const invalidDir = path.join(tempRoot, 'invalid');
+
+  try {
+    const first = resolveMasterKey(validDir);
+    const second = resolveMasterKey(validDir);
+    assert.equal(first.source, 'keyfile');
+    assert.deepEqual(second.key, first.key);
+
+    const keyPath = path.join(validDir, '.master.key');
+    assert.match(fs.readFileSync(keyPath, 'utf8').trim(), /^[0-9a-f]{64}$/i);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(keyPath).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(validDir).mode & 0o777, 0o700);
+    }
+
+    fs.mkdirSync(invalidDir, { recursive: true });
+    const invalidKeyPath = path.join(invalidDir, '.master.key');
+    fs.writeFileSync(invalidKeyPath, 'not-a-valid-master-key\\n', { mode: 0o600 });
+    assert.throws(() => resolveMasterKey(invalidDir), /malformed|safely/i);
+    assert.equal(fs.readFileSync(invalidKeyPath, 'utf8'), 'not-a-valid-master-key\\n');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    if (previousMasterKey === undefined) {
+      delete process.env.WIREGUARD_MASTER_KEY;
+    } else {
+      process.env.WIREGUARD_MASTER_KEY = previousMasterKey;
+    }
+  }
 });
