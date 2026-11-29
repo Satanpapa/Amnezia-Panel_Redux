@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import {
   decryptBackupArchive,
   decryptSecretAtRest,
@@ -174,5 +175,53 @@ test('master key is persisted securely and a malformed key is never silently rep
     } else {
       process.env.WIREGUARD_MASTER_KEY = previousMasterKey;
     }
+  }
+});
+
+test('database recovery fails closed instead of replacing existing state with seed data', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amnezia-panel-db-test-'));
+  const runStoreLoad = (dataDir: string) => spawnSync(
+    process.execPath,
+    [
+      '--experimental-strip-types',
+      '--input-type=module',
+      '-e',
+      "import { loadDatabase } from './src/server/store.ts'; try { loadDatabase('sandbox'); process.exit(0); } catch (error) { console.error(error.message); process.exit(23); }",
+    ],
+    {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: { ...process.env, PANEL_DATA_DIR: dataDir, WIREGUARD_MASTER_KEY: '' },
+    },
+  );
+
+  try {
+    const corruptDir = path.join(tempRoot, 'corrupt');
+    fs.mkdirSync(corruptDir, { recursive: true });
+    const corruptDb = path.join(corruptDir, 'amnezia-panel.db.json');
+    const corruptContents = '{"keep":"this exact file"} not-json';
+    fs.writeFileSync(corruptDb, corruptContents);
+    const corruptRun = runStoreLoad(corruptDir);
+    assert.equal(corruptRun.status, 23, corruptRun.stderr);
+    assert.equal(fs.readFileSync(corruptDb, 'utf8'), corruptContents);
+    assert.equal(fs.existsSync(path.join(corruptDir, '.master.key')), false);
+
+    const lockedDir = path.join(tempRoot, 'locked');
+    fs.mkdirSync(lockedDir, { recursive: true });
+    const lockedDb = path.join(lockedDir, 'amnezia-panel.db.json');
+    const encryptedState = JSON.stringify({
+      auth: { username: 'admin', passwordHash: null, passwordSalt: null, claimedAt: null },
+      settings: {},
+      containers: [{ privateKey: 'ENC1:missing-key' }],
+      clients: [],
+    });
+    fs.writeFileSync(lockedDb, encryptedState);
+    const lockedRun = runStoreLoad(lockedDir);
+    assert.equal(lockedRun.status, 23, lockedRun.stderr);
+    assert.match(lockedRun.stderr, /original master key|both missing/i);
+    assert.equal(fs.readFileSync(lockedDb, 'utf8'), encryptedState);
+    assert.equal(fs.existsSync(path.join(lockedDir, '.master.key')), false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
