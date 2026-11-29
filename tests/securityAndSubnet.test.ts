@@ -164,9 +164,9 @@ test('master key is persisted securely and a malformed key is never silently rep
 
     fs.mkdirSync(invalidDir, { recursive: true });
     const invalidKeyPath = path.join(invalidDir, '.master.key');
-    fs.writeFileSync(invalidKeyPath, 'not-a-valid-master-key\\n', { mode: 0o600 });
+    fs.writeFileSync(invalidKeyPath, 'not-a-valid-master-key\n', { mode: 0o600 });
     assert.throws(() => resolveMasterKey(invalidDir), /malformed|safely/i);
-    assert.equal(fs.readFileSync(invalidKeyPath, 'utf8'), 'not-a-valid-master-key\\n');
+    assert.equal(fs.readFileSync(invalidKeyPath, 'utf8'), 'not-a-valid-master-key\n');
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
     if (previousMasterKey === undefined) {
