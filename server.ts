@@ -1380,10 +1380,6 @@ async function startServer() {
     }
     const clientContainer = db.containers.find((c) => c.id === client.containerId);
     if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
-    const clientContainer = db.containers.find((c) => c.id === client.containerId);
-    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
-    const clientContainer = db.containers.find((c) => c.id === client.containerId);
-    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const { name, note, enabled, trafficLimitGb, expiresDays, expiresAt } = req.body as {
       name?: string;
       note?: string;
@@ -1463,6 +1459,8 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const clientContainer = db.containers.find((c) => c.id === client.containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const keys = generateX25519KeyPair();
     client.publicKey = keys.publicKey;
     client.privateKey = keys.privateKey;
@@ -1501,6 +1499,8 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const clientContainer = db.containers.find((c) => c.id === client.containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const wasDisabled = !client.enabled;
     client.rxBytes = 0;
     client.txBytes = 0;
