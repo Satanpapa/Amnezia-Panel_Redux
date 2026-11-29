@@ -35,7 +35,7 @@ clear || true
 echo -e "${CYAN}"
 echo "╔══════════════════════════════════════════════════════════╗"
 echo "║          Amnezia Panel — One-Command Installer           ║"
-echo "║   AmneziaWG (1.5/2.0/3.x) · WireGuard · OpenVPN + Cloak  ║"
+echo "║   Live: AmneziaWG (1.5/2.0/3.x) + WireGuard              ║"
 echo "╚══════════════════════════════════════════════════════════╝"
 echo -e "${NC}"
 
@@ -255,7 +255,7 @@ fi
 mkdir -p "${INSTALL_DIR}/data"
 chmod 700 "${INSTALL_DIR}/data"
 
-# Enable IPv4 packet forwarding persistently so AmneziaWG / WireGuard / OpenVPN NAT routes traffic cleanly
+# Enable IPv4 packet forwarding persistently for live AmneziaWG / WireGuard NAT routes
 if [[ -w /proc/sys/net/ipv4/ip_forward ]]; then
   sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || echo 1 > /proc/sys/net/ipv4/ip_forward || true
   if [[ -d /etc/sysctl.d ]]; then
@@ -305,9 +305,7 @@ if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow "${PANEL_PORT}/tcp" >/dev/null || true
   ufw allow 41820/udp >/dev/null || true
   ufw allow 51820/udp >/dev/null || true
-  ufw allow 1194/tcp >/dev/null || true
-  ufw allow 443/tcp >/dev/null || true
-  log_ok "Opened UFW ports (${PANEL_PORT}/tcp, 41820/udp, 51820/udp, 1194/tcp, 443/tcp)."
+  log_ok "Opened UFW ports (${PANEL_PORT}/tcp, 41820/udp, 51820/udp)."
 fi
 
 # 7. Wait for health check
