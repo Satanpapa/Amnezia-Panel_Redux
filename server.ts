@@ -69,9 +69,10 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 
 function getOriginFromRequest(req: Request): string {
-  const protoHeader = req.headers['x-forwarded-proto'];
-  const proto = typeof protoHeader === 'string' ? protoHeader.split(',')[0].trim() : req.protocol || 'http';
-  const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
+  // Express only trusts forwarded protocol headers when TRUST_PROXY_HOPS is
+  // explicitly configured. Keep Host from the actual request header.
+  const proto = req.protocol || 'http';
+  const host = req.get('host') || `localhost:${PORT}`;
   return `${proto}://${host}`;
 }
 
@@ -433,7 +434,12 @@ async function startServer() {
   }, 15000);
 
   const app = express();
-  app.set('trust proxy', 1);
+  const configuredProxyHops = process.env.TRUST_PROXY_HOPS?.trim() || '0';
+  const proxyHops = /^\\d+$/.test(configuredProxyHops) ? Number(configuredProxyHops) : 0;
+  app.set(
+    'trust proxy',
+    Number.isInteger(proxyHops) && proxyHops >= 0 && proxyHops <= 5 ? proxyHops : false,
+  );
   app.use(express.json({ limit: '4mb' }));
 
   app.use((req, res, next) => {
@@ -503,6 +509,7 @@ async function startServer() {
   const AUTH_WINDOW_MS = 5 * 60 * 1000;
   const AUTH_MAX_ATTEMPTS = 8;
   const failedAuthAttempts = new Map<string, number[]>();
+  const MAX_TRACKED_AUTH_IPS = 10_000;
 
   function getAuthRateLimitRemainingSec(req: Request): number {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
@@ -523,6 +530,10 @@ async function startServer() {
     const now = Date.now();
     const recent = (failedAuthAttempts.get(ip) || []).filter((ts) => now - ts < AUTH_WINDOW_MS);
     recent.push(now);
+    if (!failedAuthAttempts.has(ip) && failedAuthAttempts.size >= MAX_TRACKED_AUTH_IPS) {
+      const oldestIp = failedAuthAttempts.keys().next().value;
+      if (oldestIp) failedAuthAttempts.delete(oldestIp);
+    }
     failedAuthAttempts.set(ip, recent);
   }
 
