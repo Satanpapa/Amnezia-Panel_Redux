@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Search,
   Plus,
@@ -197,7 +198,7 @@ export function ClientsView({
             <button
               type="button"
               onClick={() => onCopyAllSubs(filtered)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#121A2B] hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0D131F] hover:bg-slate-800/80 border border-white/[0.08] text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
             >
               <Copy className="w-3.5 h-3.5 text-cyan-400" />
               <span>{lang === 'ru' ? `Копировать /sub (${filtered.length})` : `Copy /sub (${filtered.length})`}</span>
@@ -215,7 +216,7 @@ export function ClientsView({
       </div>
 
       {/* Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 bg-[#121A2B] border border-slate-800/80 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-800/80">
+      <div className="grid grid-cols-2 lg:grid-cols-4 obsidian-panel rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-white/[0.07]">
         <div className="px-5 py-3.5">
           <div className="text-xs text-slate-400">{lang === 'ru' ? 'Всего пиров' : 'Total Peers'}</div>
           <div className="font-mono tabular-nums text-xl font-semibold text-white mt-1">
@@ -253,7 +254,7 @@ export function ClientsView({
       {/* Filter & Search Toolbar */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-1 p-1 bg-[#121A2B] border border-slate-800/80 rounded-lg overflow-x-auto">
+          <div className="flex items-center gap-1 p-1 obsidian-panel rounded-lg overflow-x-auto">
             {filterTabs.map((tab) => (
               <button
                 key={tab.id}
@@ -270,7 +271,7 @@ export function ClientsView({
             ))}
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#121A2B] border border-slate-800/80 rounded-lg overflow-x-auto">
+          <div className="flex items-center gap-1 p-1 obsidian-panel rounded-lg overflow-x-auto">
             {statusTabs.map((tab) => (
               <button
                 key={tab.id}
@@ -296,14 +297,14 @@ export function ClientsView({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={`${t.searchPlaceholder} (${t.searchHint})`}
-            className="w-full pl-9 pr-3.5 py-2 rounded-lg bg-[#121A2B] border border-slate-800/80 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+            className="w-full pl-9 pr-3.5 py-2 rounded-lg bg-[#0D131F] border border-white/[0.08] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
           />
         </div>
       </div>
 
       {/* Table */}
       {filtered.length === 0 ? (
-        <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl p-10 text-center">
+        <div className="obsidian-panel rounded-xl p-10 text-center">
           <Users className="w-8 h-8 text-slate-500 mx-auto mb-3" />
           <div className="font-display text-base font-semibold text-white">{t.emptyTitle}</div>
           <p className="text-sm text-slate-400 mt-1 mb-5 max-w-md mx-auto">{t.emptyDesc}</p>
@@ -317,11 +318,11 @@ export function ClientsView({
           </button>
         </div>
       ) : (
-        <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl overflow-hidden">
+        <div className="obsidian-panel rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-800/80 text-xs text-slate-400 font-medium">
+                <tr className="border-b border-white/[0.07] text-xs text-slate-400 font-medium">
                   <th className="py-3 px-4">{t.colClient}</th>
                   <th className="py-3 px-4">{t.colProtocol}</th>
                   <th className="py-3 px-4">{t.colTraffic}</th>
@@ -330,7 +331,7 @@ export function ClientsView({
                   <th className="py-3 px-4 text-right">{t.colActions}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60 text-sm">
+              <tbody className="divide-y divide-white/[0.05] text-sm">
                 {filtered.map((cli) => {
                   const container = containerMap.get(cli.containerId);
                   const totalBytes = cli.rxBytes + cli.txBytes;
@@ -396,6 +397,7 @@ export function ClientsView({
                         <div className="font-mono tabular-nums text-xs text-slate-400 mt-0.5">
                           {cli.assignedIp}
                           {container ? ` · ${container.transport.toUpperCase()}/${container.listenPort}` : ''}
+                          {cli.presharedKey ? ' · PSK' : ''}
                         </div>
                       </td>
 
@@ -536,8 +538,13 @@ export function ClientsView({
       )}
 
       {editingClient && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-[#121A2B] border border-slate-800 rounded-xl p-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
+          <motion.div
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16 }}
+            className="w-full max-w-md obsidian-panel rounded-xl p-6"
+          >
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-display text-lg font-semibold text-white">
                 {lang === 'ru' ? 'Редактировать клиента' : 'Edit Client'}
@@ -632,7 +639,7 @@ export function ClientsView({
                 </button>
               </div>
             </form>
-          </div>
+          </motion.div>
         </div>
       )}
     </div>

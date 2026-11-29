@@ -24,7 +24,7 @@ export interface AwgParams {
   I3: string;
   I4: string;
   I5: string;
-  contentPaddingAddition?: number;
+  contentPaddingAddition?: number | string;
   randomTrailers?: boolean;
   disableCookies?: boolean;
 }
@@ -145,6 +145,8 @@ export interface HostPreflightReport {
   dockerSocketConnected: boolean;
   vpnNodeImageReady: boolean;
   masterKeyProtected: boolean;
+  masterKeyFingerprint?: string;
+  masterKeySource?: 'env' | 'keyfile';
   keysEncryptedAtRest: boolean;
 }
 
@@ -174,6 +176,7 @@ export interface ContainerRuntimeStatus {
   boundUdpPort: number | null;
   loadedPeersCount: number;
   activeHandshakesCount: number;
+  unmatchedPeersCount?: number;
   recentLogs: string[];
   checkedAt: string;
 }
@@ -235,6 +238,7 @@ export interface PanelDatabase {
     passwordHash: string | null;
     passwordSalt: string | null;
     claimedAt: string | null;
+    sessionVersion?: number;
   };
   settings: PanelSettings;
   containers: ProtocolContainer[];

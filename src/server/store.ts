@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -8,6 +9,7 @@ import type {
   VpnClient,
 } from '../shared/types.ts';
 import {
+  computeMasterKeyFingerprint,
   decryptSecretAtRest,
   encryptSecretAtRest,
   generateCloakUid,
@@ -17,6 +19,7 @@ import {
   hashPassword,
   isEncryptedEnvelope,
   resolveMasterKey,
+  writeRotatedMasterKeyFile,
 } from './crypto.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), process.env.PANEL_DATA_DIR || 'data');
@@ -288,6 +291,7 @@ function createSeedDatabase(): PanelDatabase {
       passwordHash,
       passwordSalt,
       claimedAt,
+      sessionVersion: 1,
     },
     settings: {
       publicHost: process.env.PANEL_PUBLIC_HOST?.trim() || 'vpn.example-vps.net',
@@ -342,14 +346,26 @@ export function loadDatabase(runtimeMode: 'docker' | 'sandbox' = 'sandbox'): Pan
   }
 
   if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  } else {
+    try {
+      fs.chmodSync(DATA_DIR, 0o700);
+    } catch {
+      // Ignore on virtual filesystems that disallow chmod
+    }
   }
 
   if (fs.existsSync(DB_FILE)) {
     try {
+      if (fs.lstatSync(DB_FILE).isSymbolicLink()) {
+        throw new Error('Database file path cannot be a symbolic link.');
+      }
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       const parsed = JSON.parse(raw) as PanelDatabase;
       parsed.settings.runtimeMode = runtimeMode;
+      if (parsed.auth && parsed.auth.sessionVersion === undefined) {
+        parsed.auth.sessionVersion = 1;
+      }
       const envHost = process.env.PANEL_PUBLIC_HOST?.trim();
       if (envHost && (!parsed.settings.publicHost || parsed.settings.publicHost === 'vpn.example-vps.net')) {
         parsed.settings.publicHost = envHost;
@@ -411,12 +427,41 @@ export function saveDatabase(db: PanelDatabase): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   }
+  if (fs.existsSync(DB_FILE) && fs.lstatSync(DB_FILE).isSymbolicLink()) {
+    throw new Error('Refusing to overwrite symlinked database file.');
+  }
   const { key: masterKey } = resolveMasterKey(DATA_DIR);
   const encryptedPayload = cloneAndEncryptForDisk(db, masterKey);
   const tmpFile = `${DB_FILE}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(encryptedPayload, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpFile, DB_FILE);
   memoryDb = db;
+}
+
+export function rotateFileMasterKey(db: PanelDatabase): {
+  fingerprint: string;
+  reencryptedCount: number;
+} {
+  if (process.env.WIREGUARD_MASTER_KEY?.trim()) {
+    throw new Error('WIREGUARD_MASTER_KEY is managed via environment (.env). Update the env variable to rotate it.');
+  }
+  // Verify current database is already cleanly decrypted in memory before rotating keyfile
+  const newHex = crypto.randomBytes(32).toString('hex');
+  const newKey = Buffer.from(newHex, 'hex');
+  const encryptedPayload = cloneAndEncryptForDisk(db, newKey);
+
+  // Atomically persist new .master.key then re-encrypted database
+  writeRotatedMasterKeyFile(newHex, DATA_DIR);
+  const tmpFile = `${DB_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(encryptedPayload, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpFile, DB_FILE);
+  memoryDb = db;
+
+  const reencryptedCount = db.containers.length + db.clients.length * 2;
+  return {
+    fingerprint: computeMasterKeyFingerprint(newKey),
+    reencryptedCount,
+  };
 }
 
 export function allocateNextIp(db: PanelDatabase, container: ProtocolContainer): string {

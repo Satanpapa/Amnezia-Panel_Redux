@@ -75,8 +75,8 @@ export function AddClientModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
-      <div className="w-full max-w-lg bg-[#121A2B] border border-slate-800 rounded-xl p-6">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
+      <div className="w-full max-w-lg obsidian-panel rounded-xl p-6">
         <div className="flex items-center justify-between mb-4">
           <h2 className="font-display text-lg font-semibold text-white">{t.addModalTitle}</h2>
           <button

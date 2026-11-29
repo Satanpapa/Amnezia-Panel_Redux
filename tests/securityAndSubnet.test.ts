@@ -2,14 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
+  computeMasterKeyFingerprint,
   decryptBackupArchive,
   decryptSecretAtRest,
   encryptBackupArchive,
   encryptSecretAtRest,
   isEncryptedEnvelope,
   randomizeAwgParams,
+  signSessionToken,
   validateAwgParams,
   validateHpkConstraints,
+  verifySessionToken,
 } from '../src/server/crypto.ts';
 import {
   areIpv4CidrsAdjacent,
@@ -136,4 +139,48 @@ test('AMB1 encrypted backup archive roundtrip, wrong passphrase, and tamper reje
   const flipped = parts[4].slice(0, -2) + (parts[4].endsWith('AA') ? 'BB' : 'AA');
   parts[4] = flipped;
   assert.throws(() => decryptBackupArchive(parts.join(':'), 'SuperSecretPassphrase!123'));
+});
+
+test('Strict CPS tag validation, ContentPaddingAddition range syntax, and key fingerprint determinism', () => {
+  const params3x = randomizeAwgParams('3.x');
+
+  // ContentPaddingAddition min-max range valid when 0 <= min <= max <= 65535
+  assert.equal(validateAwgParams({ ...params3x, contentPaddingAddition: '16-32' }), null);
+  assert.equal(validateAwgParams({ ...params3x, contentPaddingAddition: '0-0' }), null);
+  assert.match(
+    validateAwgParams({ ...params3x, contentPaddingAddition: '32-16' }) || '',
+    /ContentPaddingAddition/,
+  );
+  assert.match(
+    validateAwgParams({ ...params3x, contentPaddingAddition: 'abc' }) || '',
+    /ContentPaddingAddition/,
+  );
+
+  // Strict CPS tag rejection: <r 0>, <rc 0>, <rd 0>, odd-length hex <b 0x1>, newline injection
+  assert.match(validateAwgParams({ ...params3x, I1: '<r 0>' }) || '', /CPS/);
+  assert.match(validateAwgParams({ ...params3x, I1: '<rc 0>' }) || '', /CPS/);
+  assert.match(validateAwgParams({ ...params3x, I1: '<rd 0>' }) || '', /CPS/);
+  assert.match(validateAwgParams({ ...params3x, I1: '<b 0x1>' }) || '', /CPS/);
+  assert.match(validateAwgParams({ ...params3x, I1: '<b 0xzz>' }) || '', /CPS/);
+  assert.match(validateAwgParams({ ...params3x, I1: '<r 16>\nPostUp = evil' }) || '', /CPS/);
+
+  // Deterministic 12-char uppercase SHA-256 fingerprint
+  const key = Buffer.alloc(32, 0x42);
+  const fp1 = computeMasterKeyFingerprint(key);
+  const fp2 = computeMasterKeyFingerprint(key);
+  assert.equal(fp1, fp2);
+  assert.match(fp1, /^[0-9A-F]{12}$/);
+  assert.notEqual(fp1, computeMasterKeyFingerprint(Buffer.alloc(32, 0x43)));
+});
+
+test('Session token versioning revokes prior sessions upon version increment', () => {
+  const tokenV1 = signSessionToken('admin', 1);
+  const verifiedV1 = verifySessionToken(tokenV1, 1);
+  assert.deepEqual(verifiedV1, { username: 'admin', sessionVersion: 1 });
+
+  // Incrementing server expectedSessionVersion immediately invalidates v1 tokens
+  assert.equal(verifySessionToken(tokenV1, 2), null);
+
+  const tokenV2 = signSessionToken('admin', 2);
+  assert.deepEqual(verifySessionToken(tokenV2, 2), { username: 'admin', sessionVersion: 2 });
 });

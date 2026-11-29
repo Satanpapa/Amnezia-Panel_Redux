@@ -186,7 +186,7 @@ export function TrafficQuotaView({
       </div>
 
       {/* 4-Column KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 bg-[#121A2B] border border-slate-800/80 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-slate-800/80">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 obsidian-panel rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-slate-800/80">
         <div className="p-5">
           <div className="text-xs text-slate-400">{t.evaluatedPeers}</div>
           <div className="mt-2 flex items-baseline gap-2">
@@ -230,7 +230,7 @@ export function TrafficQuotaView({
       <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
         <form
           onSubmit={handlePolicySubmit}
-          className="xl:col-span-2 bg-[#121A2B] border border-slate-800/80 rounded-xl p-5 space-y-4"
+          className="xl:col-span-2 obsidian-panel rounded-xl p-5 space-y-4"
         >
           <div className="flex items-center gap-2">
             <Gauge className="w-4 h-4 text-cyan-400 shrink-0" />
@@ -309,7 +309,7 @@ export function TrafficQuotaView({
         </form>
 
         {/* Live Quota Notifications Feed */}
-        <div className="xl:col-span-3 bg-[#121A2B] border border-slate-800/80 rounded-xl p-5 flex flex-col">
+        <div className="xl:col-span-3 obsidian-panel rounded-xl p-5 flex flex-col">
           <div className="flex items-center justify-between gap-3 mb-4">
             <div className="flex items-center gap-2">
               <Bell className="w-4 h-4 text-cyan-400 shrink-0" />
@@ -392,7 +392,7 @@ export function TrafficQuotaView({
       </div>
 
       {/* Per-Client Quota Table */}
-      <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl overflow-hidden">
+      <div className="obsidian-panel rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between gap-3">
           <h2 className="font-display text-base font-semibold text-white">{t.peersTableTitle}</h2>
           <span className="font-mono tabular-nums text-xs text-slate-400">

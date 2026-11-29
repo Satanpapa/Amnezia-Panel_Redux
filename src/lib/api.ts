@@ -48,7 +48,12 @@ export async function apiRequest<T>(url: string, options: RequestInit = {}): Pro
         ? (data as { error: string }).error
         : `Request failed (${res.status})`;
 
-    if (res.status === 401 && hadToken && !url.startsWith('/api/auth/login')) {
+    if (
+      res.status === 401 &&
+      hadToken &&
+      !url.startsWith('/api/auth/login') &&
+      !(url === '/api/auth/change-password' && !/session/i.test(errMsg))
+    ) {
       inMemoryToken = null;
       unauthorizedHandler?.();
     }

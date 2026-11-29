@@ -371,11 +371,42 @@ function parseHeaderRangeLocal(val: string): [number, number] | null {
 }
 
 function isValidCpsLocal(raw: string): { clean: string; ok: boolean } {
+  if (/[\r\n]/.test(raw)) return { clean: raw.trim(), ok: false };
   const clean = raw.replace(/[\x00-\x1F\x7F]/g, '').trim();
   if (!clean) return { clean, ok: true };
   if (clean.length > 512) return { clean, ok: false };
-  const stripped = clean.replace(/<(?:b 0x[0-9a-fA-F]+|r \d+|rc \d+|rd \d+|t|c)>/g, '').trim();
-  return { clean, ok: stripped.length === 0 };
+  const tagRegex = /<(?:b 0x([0-9a-fA-F]+)|r (\d+)|rc (\d+)|rd (\d+)|t|c)>/g;
+  let match: RegExpExecArray | null;
+  let covered = '';
+  while ((match = tagRegex.exec(clean)) !== null) {
+    if (match[1] !== undefined && (match[1].length % 2 !== 0 || match[1].length === 0)) {
+      return { clean, ok: false };
+    }
+    const countStr = match[2] ?? match[3] ?? match[4];
+    if (countStr !== undefined && Number(countStr) < 1) {
+      return { clean, ok: false };
+    }
+    covered += match[0];
+  }
+  return { clean, ok: covered.length === clean.length };
+}
+
+function isValidContentPaddingLocal(val: number | string | undefined): boolean {
+  if (val === undefined || val === '') return true;
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val >= 0 && val <= 65535;
+  }
+  const trimmed = String(val).trim();
+  if (!trimmed) return true;
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    return n >= 0 && n <= 65535;
+  }
+  const m = /^(\d+)-(\d+)$/.exec(trimmed);
+  if (!m) return false;
+  const min = Number(m[1]);
+  const max = Number(m[2]);
+  return min >= 0 && max <= 65535 && min <= max;
 }
 
 export async function sanitizeProtocolConfigLocal(
@@ -468,6 +499,9 @@ export async function sanitizeProtocolConfigLocal(
     }
     if (a.S4 < 0 || a.S4 > 32) {
       errors.push('S4 transport padding must be between 0 and 32 bytes.');
+    }
+    if (!isValidContentPaddingLocal(a.contentPaddingAddition)) {
+      errors.push('ContentPaddingAddition must be 0..65535 or a valid min-max range.');
     }
     const headers = [a.H1, a.H2, a.H3, a.H4];
     const headerRanges: Array<[number, number]> = [];

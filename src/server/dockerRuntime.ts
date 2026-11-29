@@ -13,7 +13,12 @@ import type {
   ProtocolContainer,
   VpnClient,
 } from '../shared/types.ts';
-import { buildServerWgConfText, hasConfiguredMasterKey } from './crypto.ts';
+import {
+  buildServerWgConfText,
+  computeMasterKeyFingerprint,
+  hasConfiguredMasterKey,
+  resolveMasterKey,
+} from './crypto.ts';
 import { recordRequestGeoMetadata } from './geoMetadata.ts';
 import { areKeysEncryptedAtRest } from './store.ts';
 
@@ -475,14 +480,40 @@ function probeTcpNode(host: string, port: number): Promise<{ reachable: boolean;
   });
 }
 
+function readLinuxMemoryFallback(): { totalMb: number; usedMb: number } {
+  const totalFallback = Math.round(os.totalmem() / 1024 / 1024);
+  const usedFallback = Math.round((os.totalmem() - os.freemem()) / 1024 / 1024);
+  try {
+    const raw = fs.readFileSync('/proc/meminfo', 'utf8');
+    const matchField = (key: string): number | null => {
+      const line = raw.split('\n').find((l) => l.startsWith(key));
+      if (!line) return null;
+      const kb = Number(line.trim().split(/\s+/)[1]);
+      return Number.isFinite(kb) ? kb : null;
+    };
+    const totalKb = matchField('MemTotal:');
+    const availKb = matchField('MemAvailable:');
+    if (totalKb && availKb !== null && totalKb >= availKb) {
+      return {
+        totalMb: Math.round(totalKb / 1024),
+        usedMb: Math.round((totalKb - availKb) / 1024),
+      };
+    }
+  } catch {
+    // Non-Linux or unreadable /proc/meminfo
+  }
+  return { totalMb: totalFallback, usedMb: usedFallback };
+}
+
 export async function collectNodeDiagnostics(
   awgContainer: ProtocolContainer | undefined,
   runProbes: boolean,
 ): Promise<NodeDiagnostics> {
   const useRust = hasRustAgent();
   let cpuLoad1m = Number((os.loadavg()[0] || 0).toFixed(2));
-  let memoryTotalMb = Math.round(os.totalmem() / 1024 / 1024);
-  let memoryUsedMb = Math.round((os.totalmem() - os.freemem()) / 1024 / 1024);
+  const memFallback = readLinuxMemoryFallback();
+  let memoryTotalMb = memFallback.totalMb;
+  let memoryUsedMb = memFallback.usedMb;
   let uptimeSeconds = Math.round(os.uptime());
   let kernelModuleAwg = fs.existsSync('/sys/module/amneziawg');
   let kernelModuleWg = fs.existsSync('/sys/module/wireguard');
@@ -636,6 +667,8 @@ export async function collectHostPreflight(): Promise<HostPreflightReport> {
     }
   }
   const hasCapNetAdmin = checkSelfCapNetAdmin() || dockerSocketConnected;
+  const localDataDir = getLocalDataDir();
+  const { key: activeMasterKey, source: masterKeySource } = resolveMasterKey(localDataDir);
 
   return {
     hasTunDevice,
@@ -643,7 +676,9 @@ export async function collectHostPreflight(): Promise<HostPreflightReport> {
     ipForwardEnabled,
     dockerSocketConnected,
     vpnNodeImageReady,
-    masterKeyProtected: hasConfiguredMasterKey(getLocalDataDir()),
+    masterKeyProtected: hasConfiguredMasterKey(localDataDir),
+    masterKeyFingerprint: computeMasterKeyFingerprint(activeMasterKey),
+    masterKeySource,
     keysEncryptedAtRest: areKeysEncryptedAtRest(),
   };
 }
@@ -651,6 +686,7 @@ export async function collectHostPreflight(): Promise<HostPreflightReport> {
 export async function getContainerRuntimeStatus(
   container: ProtocolContainer,
   runtimeMode: 'docker' | 'sandbox',
+  expectedPublicKeys?: Set<string>,
 ): Promise<ContainerRuntimeStatus> {
   const checkedAt = new Date().toISOString();
   if (runtimeMode !== 'docker') {
@@ -664,6 +700,7 @@ export async function getContainerRuntimeStatus(
       boundUdpPort: container.listenPort,
       loadedPeersCount: 0,
       activeHandshakesCount: 0,
+      unmatchedPeersCount: 0,
       recentLogs: ['Sandbox preview mode active — mount /var/run/docker.sock on VPS for live container inspection.'],
       checkedAt,
     };
@@ -673,6 +710,7 @@ export async function getContainerRuntimeStatus(
   const info = await inspectHostContainer(safeName, container.listenPort);
   let loadedPeersCount = 0;
   let activeHandshakesCount = 0;
+  let unmatchedPeersCount = 0;
   let recentLogs: string[] = [];
 
   if (info.exists) {
@@ -701,7 +739,11 @@ export async function getContainerRuntimeStatus(
         for (let i = 1; i < lines.length; i++) {
           const cols = lines[i].split('\t');
           if (cols.length < 5) continue;
+          const pubKey = cols[0];
           loadedPeersCount++;
+          if (expectedPublicKeys && !expectedPublicKeys.has(pubKey)) {
+            unmatchedPeersCount++;
+          }
           const hs = Number(cols[4]);
           if (Number.isFinite(hs) && hs > 0 && nowSec - hs <= 180) {
             activeHandshakesCount++;
@@ -723,6 +765,7 @@ export async function getContainerRuntimeStatus(
     boundUdpPort: info.boundUdpPort,
     loadedPeersCount,
     activeHandshakesCount,
+    unmatchedPeersCount,
     recentLogs,
     checkedAt,
   };

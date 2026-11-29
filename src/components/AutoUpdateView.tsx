@@ -104,7 +104,7 @@ export function AutoUpdateView({
       {/* Schedule Config */}
       <form
         onSubmit={handleSave}
-        className="bg-[#121A2B] border border-slate-800/80 rounded-xl p-5 space-y-4"
+        className="obsidian-panel rounded-xl p-5 space-y-4"
       >
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <label className="inline-flex items-center gap-3 cursor-pointer">
@@ -158,7 +158,7 @@ export function AutoUpdateView({
       </form>
 
       {/* Container Version Table */}
-      <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl overflow-hidden">
+      <div className="obsidian-panel rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -221,7 +221,7 @@ export function AutoUpdateView({
       </div>
 
       {/* History */}
-      <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl p-5">
+      <div className="obsidian-panel rounded-xl p-5">
         <h2 className="font-display text-base font-semibold text-white mb-3">{t.historyTitle}</h2>
         <div className="divide-y divide-slate-800/70">
           {history.map((item) => (

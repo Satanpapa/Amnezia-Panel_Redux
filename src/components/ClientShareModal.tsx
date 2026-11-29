@@ -78,7 +78,7 @@ export function ClientShareModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs overflow-y-auto">
-      <div className="w-full max-w-2xl bg-[#121A2B] border border-slate-800 rounded-xl p-6 my-8">
+      <div className="w-full max-w-2xl obsidian-panel rounded-xl p-6 my-8">
         <div className="flex items-start justify-between gap-4 mb-5">
           <div>
             <h2 className="font-display text-lg font-semibold text-white">

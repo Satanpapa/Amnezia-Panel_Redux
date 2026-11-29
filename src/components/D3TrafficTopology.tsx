@@ -481,7 +481,7 @@ export function D3TrafficTopology({
   }, [activeNode, graph, streaming]);
 
   return (
-    <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl p-5 space-y-4">
+    <div className="obsidian-panel rounded-xl p-5 space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-300">
@@ -495,7 +495,7 @@ export function D3TrafficTopology({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <div className="inline-flex p-1 bg-[#090D16] border border-slate-800 rounded-lg gap-1">
+          <div className="inline-flex p-1 obsidian-subpanel rounded-lg gap-1">
             <button
               type="button"
               onClick={() => setActiveOnly(true)}
@@ -519,7 +519,7 @@ export function D3TrafficTopology({
           <button
             type="button"
             onClick={() => setStreaming((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#070A10] hover:bg-slate-800 border border-white/10 text-xs font-medium text-white transition-colors whitespace-nowrap"
           >
             {streaming ? (
               <>
@@ -536,7 +536,7 @@ export function D3TrafficTopology({
         </div>
       </div>
 
-      <div className="rounded-xl bg-[#090D16] border border-slate-800 overflow-x-auto">
+      <div className="rounded-xl obsidian-subpanel overflow-x-auto">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${graph.width} ${graph.height}`}
@@ -547,7 +547,7 @@ export function D3TrafficTopology({
       </div>
 
       {activeNode ? (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-slate-800/80 text-xs items-center">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-white/[0.07] text-xs items-center">
           <div>
             <div className="text-slate-400">{t.topoSelectedNode}</div>
             <div className="font-medium text-white mt-1 truncate">{activeNode.label}</div>

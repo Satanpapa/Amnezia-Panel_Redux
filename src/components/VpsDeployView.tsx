@@ -78,7 +78,7 @@ export function VpsDeployView({ lang }: VpsDeployViewProps) {
       </div>
 
       {/* One-Command Installer Box */}
-      <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl p-5 space-y-4">
+      <div className="obsidian-panel rounded-xl p-5 space-y-4">
         <div className="inline-flex p-1 bg-[#090D16] border border-slate-800 rounded-lg gap-1">
           <button
             type="button"
@@ -148,7 +148,7 @@ export function VpsDeployView({ lang }: VpsDeployViewProps) {
       </div>
 
       {/* Interactive CLI Summary */}
-      <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl p-5">
+      <div className="obsidian-panel rounded-xl p-5">
         <div className="flex items-center gap-2 text-white font-display text-base font-semibold mb-3">
           <Terminal className="w-4 h-4 text-cyan-400" />
           <span>{t.cliTitle}</span>
@@ -169,7 +169,7 @@ export function VpsDeployView({ lang }: VpsDeployViewProps) {
       </div>
 
       {/* Bundled Repository Files Viewer */}
-      <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl overflow-hidden">
+      <div className="obsidian-panel rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-1 p-1 bg-[#090D16] rounded-lg overflow-x-auto">
             {fileNames.map((fn) => (

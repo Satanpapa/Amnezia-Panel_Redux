@@ -43,6 +43,7 @@ import {
   allocateNextIp,
   defaultImageForProtocol,
   loadDatabase,
+  rotateFileMasterKey,
   saveDatabase,
 } from './src/server/store.ts';
 import {
@@ -375,6 +376,9 @@ function enforceExpiredClients(db: PanelDatabase): string[] {
 }
 
 async function startServer() {
+  if (typeof process.umask === 'function') {
+    process.umask(0o077);
+  }
   const hasDocker = await detectDockerAvailable();
   const runtimeMode: 'docker' | 'sandbox' = hasDocker ? 'docker' : 'sandbox';
   const initialDb = loadDatabase(runtimeMode);
@@ -383,7 +387,7 @@ async function startServer() {
   }
 
   // Background traffic polling (live Docker dump or sandbox simulation) + periodic monthly quota & expiry check
-  setInterval(async () => {
+  const backgroundPollTimer = setInterval(async () => {
     const db = loadDatabase(runtimeMode);
     if (db.settings.runtimeMode !== 'sandbox') {
       const statsDirty = await collectLivePeerStats(db);
@@ -437,6 +441,25 @@ async function startServer() {
   app.use(express.json({ limit: '4mb' }));
 
   app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (process.env.PANEL_STRICT_FRAME_DENY === 'true') {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
+
+    const method = req.method.toUpperCase();
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+      const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+      if (fetchSite === 'cross-site') {
+        res.status(403).json({ error: 'Cross-site state-changing request rejected.' });
+        return;
+      }
+    }
+    next();
+  });
+
+  app.use((req, res, next) => {
     const db = loadDatabase(runtimeMode);
     const rawBase = (process.env.PANEL_BASE_PATH?.trim() || db.settings.panelBasePath || '/').trim();
     const stripped = rawBase.replace(/^\/+|\/+$/g, '');
@@ -471,7 +494,8 @@ async function startServer() {
       return;
     }
     const token = header.slice('Bearer '.length).trim();
-    const verified = verifySessionToken(token);
+    const db = loadDatabase(runtimeMode);
+    const verified = verifySessionToken(token, db.auth.sessionVersion ?? 1);
     if (!verified) {
       res.status(401).json({ error: 'Invalid or expired session.' });
       return;
@@ -488,7 +512,7 @@ async function startServer() {
     let authenticated = false;
     const header = req.headers.authorization;
     if (header && header.startsWith('Bearer ')) {
-      authenticated = Boolean(verifySessionToken(header.slice(7).trim()));
+      authenticated = Boolean(verifySessionToken(header.slice(7).trim(), db.auth.sessionVersion ?? 1));
     }
 
     res.json({
@@ -556,10 +580,11 @@ async function startServer() {
     db.auth.passwordHash = hash;
     db.auth.passwordSalt = salt;
     db.auth.claimedAt = new Date().toISOString();
+    db.auth.sessionVersion = db.auth.sessionVersion ?? 1;
     saveDatabase(db);
     clearFailedAuthAttempts(req);
 
-    const token = signSessionToken(cleanUser);
+    const token = signSessionToken(cleanUser, db.auth.sessionVersion);
     res.json({ token, username: cleanUser });
   });
 
@@ -594,7 +619,7 @@ async function startServer() {
         return;
       }
       clearFailedAuthAttempts(req);
-      res.json({ token: signSessionToken(expectedUser), username: expectedUser });
+      res.json({ token: signSessionToken(expectedUser, db.auth.sessionVersion ?? 1), username: expectedUser });
       return;
     }
 
@@ -614,10 +639,16 @@ async function startServer() {
       saveDatabase(db);
     }
 
-    res.json({ token: signSessionToken(expectedUser), username: expectedUser });
+    res.json({ token: signSessionToken(expectedUser, db.auth.sessionVersion ?? 1), username: expectedUser });
   });
 
   app.post('/api/auth/change-password', requireAuth, (req, res) => {
+    const retrySec = getAuthRateLimitRemainingSec(req);
+    if (retrySec > 0) {
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: `Too many failed password checks. Retry in ${retrySec}s.` });
+      return;
+    }
     const db = loadDatabase(runtimeMode);
     if (process.env.PANEL_ADMIN_PASSWORD?.trim()) {
       res.status(400).json({ error: 'Password is managed by PANEL_ADMIN_PASSWORD environment variable.' });
@@ -631,23 +662,71 @@ async function startServer() {
       res.status(400).json({ error: 'New password must be at least 6 characters.' });
       return;
     }
+    if (newPassword === currentPassword) {
+      res.status(400).json({ error: 'New password must differ from current password.' });
+      return;
+    }
     if (
       !db.auth.passwordHash ||
       !db.auth.passwordSalt ||
       !verifyPassword(currentPassword, db.auth.passwordHash, db.auth.passwordSalt)
     ) {
+      recordFailedAuthAttempt(req);
       res.status(401).json({ error: 'Current password is incorrect.' });
       return;
     }
+    clearFailedAuthAttempts(req);
     const hashed = hashPassword(newPassword);
     db.auth.passwordHash = hashed.hash;
     db.auth.passwordSalt = hashed.salt;
+    db.auth.sessionVersion = (db.auth.sessionVersion ?? 1) + 1;
     saveDatabase(db);
-    res.json({ ok: true });
+    const token = signSessionToken(db.auth.username, db.auth.sessionVersion);
+    res.json({ ok: true, token, username: db.auth.username });
   });
 
   // --- Dynamic Subscription & Auto-Update Endpoints (Tokenized, Public) ---
+  const SUB_WINDOW_MS = 60 * 1000;
+  const rawSubLimit = Number(process.env.SUBSCRIPTION_RATE_LIMIT_PER_MINUTE);
+  const SUB_MAX_PER_MIN =
+    Number.isFinite(rawSubLimit) && rawSubLimit >= 3 && rawSubLimit <= 2000
+      ? Math.round(rawSubLimit)
+      : 60;
+  const subRequestWindows = new Map<string, number[]>();
+
+  function checkSubscriptionRateLimit(req: Request): number {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    if (subRequestWindows.size > 2048) {
+      for (const [k, list] of subRequestWindows.entries()) {
+        if (list.every((ts) => now - ts >= SUB_WINDOW_MS)) {
+          subRequestWindows.delete(k);
+        }
+      }
+    }
+    const recent = (subRequestWindows.get(ip) || []).filter((ts) => now - ts < SUB_WINDOW_MS);
+    if (recent.length >= SUB_MAX_PER_MIN) {
+      subRequestWindows.set(ip, recent);
+      return Math.max(1, Math.ceil((SUB_WINDOW_MS - (now - recent[0])) / 1000));
+    }
+    recent.push(now);
+    subRequestWindows.set(ip, recent);
+    return 0;
+  }
+
   const handleSubscriptionRequest = (req: Request, res: Response, isApiFormat: boolean) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+
+    const retrySec = checkSubscriptionRateLimit(req);
+    if (retrySec > 0) {
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: `Subscription rate limit exceeded. Retry in ${retrySec}s.` });
+      return;
+    }
+
     const token = String(req.params.token || '').trim();
     if (!token || token.length < 16) {
       res.status(404).json({ error: 'Subscription not found.' });
@@ -1057,10 +1136,52 @@ async function startServer() {
       return;
     }
     try {
-      const status = await getContainerRuntimeStatus(container, runtimeMode);
+      const now = Date.now();
+      const expectedKeys = new Set(
+        db.clients
+          .filter(
+            (cli) =>
+              cli.containerId === container.id &&
+              cli.enabled &&
+              (!cli.expiresAt || new Date(cli.expiresAt).getTime() > now),
+          )
+          .map((cli) => cli.publicKey),
+      );
+      const status = await getContainerRuntimeStatus(container, runtimeMode, expectedKeys);
       res.json(status);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to inspect container runtime.' });
+    }
+  });
+
+  app.post('/api/containers/:id/reconcile', requireAuth, async (req, res) => {
+    const db = loadDatabase(runtimeMode);
+    const container = db.containers.find((c) => c.id === req.params.id);
+    if (!container) {
+      res.status(404).json({ error: 'Container not found.' });
+      return;
+    }
+    try {
+      const syncRes = await syncContainerRuntime(container, db.clients, { peerOnly: true });
+      db.updateHistory.unshift({
+        id: `upd-${crypto.randomUUID().slice(0, 8)}`,
+        type: 'config_revision',
+        target: container.name,
+        summary: `Reconciled live runtime config (${syncRes.output})`,
+        status: 'success',
+        timestamp: new Date().toISOString(),
+      });
+      if (db.updateHistory.length > 50) db.updateHistory.length = 50;
+      saveDatabase(db);
+      const expectedKeys = new Set(
+        db.clients
+          .filter((cli) => cli.containerId === container.id && cli.enabled)
+          .map((cli) => cli.publicKey),
+      );
+      const status = await getContainerRuntimeStatus(container, runtimeMode, expectedKeys);
+      res.json({ ok: true, output: syncRes.output, status });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Reconcile failed.' });
     }
   });
 
@@ -1676,7 +1797,9 @@ async function startServer() {
   });
 
   app.post('/api/backup/export', requireAuth, (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     const { passphrase } = (req.body || {}) as { passphrase?: string };
     if (typeof passphrase !== 'string' || passphrase.trim().length < 6) {
       res.status(400).json({ error: 'Backup passphrase must be at least 6 characters.' });
@@ -1697,6 +1820,12 @@ async function startServer() {
   });
 
   app.post('/api/backup/restore', requireAuth, async (req, res) => {
+    const retrySec = getAuthRateLimitRemainingSec(req);
+    if (retrySec > 0) {
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: `Too many failed backup decryption attempts. Retry in ${retrySec}s.` });
+      return;
+    }
     const { archive, passphrase } = (req.body || {}) as {
       archive?: string;
       passphrase?: string;
@@ -1710,9 +1839,11 @@ async function startServer() {
       const jsonText = decryptBackupArchive(archive, passphrase);
       parsed = JSON.parse(jsonText) as { format?: string; database?: PanelDatabase };
     } catch {
+      recordFailedAuthAttempt(req);
       res.status(400).json({ error: 'Failed to decrypt backup: check passphrase or file integrity.' });
       return;
     }
+    clearFailedAuthAttempts(req);
     if (
       parsed.format !== 'amnezia-panel-backup-v1' ||
       !parsed.database ||
@@ -1725,9 +1856,17 @@ async function startServer() {
     }
 
     const currentDb = loadDatabase(runtimeMode);
+    const nextSessionVersion = Math.max(
+      (currentDb.auth.sessionVersion ?? 1) + 1,
+      (parsed.database.auth?.sessionVersion ?? 1) + 1,
+    );
+    const nextAuth = parsed.database.auth?.passwordHash
+      ? { ...parsed.database.auth, sessionVersion: nextSessionVersion }
+      : { ...currentDb.auth, sessionVersion: nextSessionVersion };
+
     const restored: PanelDatabase = {
       ...parsed.database,
-      auth: parsed.database.auth?.passwordHash ? parsed.database.auth : currentDb.auth,
+      auth: nextAuth,
       settings: {
         ...parsed.database.settings,
         runtimeMode,
@@ -1751,10 +1890,14 @@ async function startServer() {
         console.error('Failed syncing containers after backup restore:', err);
       });
     }
+    const effectiveUser = process.env.PANEL_ADMIN_USER?.trim() || restored.auth.username;
+    const token = signSessionToken(effectiveUser, nextSessionVersion);
     res.json({
       ok: true,
       containersRestored: restored.containers.length,
       clientsRestored: restored.clients.length,
+      token,
+      username: effectiveUser,
     });
   });
 
@@ -1829,6 +1972,28 @@ async function startServer() {
     }
     saveDatabase(db);
     res.json(db.settings);
+  });
+
+  app.post('/api/settings/rotate-master-key', requireAuth, (_req, res) => {
+    const db = loadDatabase(runtimeMode);
+    try {
+      const result = rotateFileMasterKey(db);
+      db.updateHistory.unshift({
+        id: `upd-${crypto.randomUUID().slice(0, 8)}`,
+        type: 'config_revision' as const,
+        target: 'Master Key',
+        summary: `Rotated local AES-256-GCM master key (${result.fingerprint}) across ${result.reencryptedCount} secrets`,
+        status: 'success' as const,
+        timestamp: new Date().toISOString(),
+      });
+      if (db.updateHistory.length > 50) db.updateHistory.length = 50;
+      saveDatabase(db);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(409).json({
+        error: err instanceof Error ? err.message : 'Failed to rotate master key.',
+      });
+    }
   });
 
   // --- Rust Agent Telemetry, Live Probes & DPI Watchdog Auto-Heal ---
@@ -2082,6 +2247,25 @@ export class ErrorOverlay extends HTMLElement {}
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearInterval(backgroundPollTimer);
+    console.log(`Received ${signal}; shutting down Amnezia Panel gracefully...`);
+    const forceTimer = setTimeout(() => {
+      process.exit(0);
+    }, 8000);
+    forceTimer.unref();
+    httpServer.close(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 
   httpServer.listen(PORT, HOST, () => {
     console.log(`Amnezia Panel listening on http://${HOST}:${PORT} (mode: ${runtimeMode})`);

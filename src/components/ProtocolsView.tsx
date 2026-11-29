@@ -42,6 +42,7 @@ interface ProtocolsViewProps {
   selectedId: string | null;
   onSelectId: (id: string) => void;
   onToggleContainer: (container: ProtocolContainer) => Promise<void>;
+  onReconcileContainer: (containerId: string) => Promise<ContainerRuntimeStatus | null>;
   onSaveContainer: (
     id: string,
     payload: {
@@ -90,6 +91,7 @@ export function ProtocolsView({
   selectedId,
   onSelectId,
   onToggleContainer,
+  onReconcileContainer,
   onSaveContainer,
   onRotateAwg,
   onProvisionHpk,
@@ -115,9 +117,11 @@ export function ProtocolsView({
   const [wasmSanitized, setWasmSanitized] = useState<SanitizedConfigResult | null>(null);
   const [showLivePreview, setShowLivePreview] = useState(true);
   const [copiedConf, setCopiedConf] = useState(false);
+  const [copiedPubKey, setCopiedPubKey] = useState(false);
   const [provisioningHpk, setProvisioningHpk] = useState(false);
   const [runtimeStatus, setRuntimeStatus] = useState<ContainerRuntimeStatus | null>(null);
   const [loadingRuntime, setLoadingRuntime] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
   const [showRuntimeLogs, setShowRuntimeLogs] = useState(false);
 
   const [showDeployModal, setShowDeployModal] = useState(false);
@@ -443,8 +447,13 @@ export function ProtocolsView({
       if (awg.I4) lines.push(`I4 = ${awg.I4}`);
       if (awg.I5) lines.push(`I5 = ${awg.I5}`);
       if (awg.protocolVersion === '3.x') {
-        if (awg.contentPaddingAddition && awg.contentPaddingAddition > 0) {
-          lines.push(`ContentPaddingAddition = ${awg.contentPaddingAddition}`);
+        const cpa = awg.contentPaddingAddition;
+        const hasCpa =
+          typeof cpa === 'number'
+            ? cpa > 0
+            : typeof cpa === 'string' && cpa.trim().length > 0 && cpa.trim() !== '0';
+        if (hasCpa) {
+          lines.push(`ContentPaddingAddition = ${String(cpa).trim()}`);
         }
         if (awg.randomTrailers) lines.push('RandomTrailers = true');
         if (awg.disableCookies) lines.push('DisableCookies = true');
@@ -504,8 +513,8 @@ export function ProtocolsView({
               }}
               className={`rounded-xl p-4 border text-left transition-colors cursor-pointer ${
                 isSelected
-                  ? 'bg-[#152036] border-cyan-500/60'
-                  : 'bg-[#121A2B] border-slate-800/80 hover:border-slate-700'
+                  ? 'bg-[#121C2E] border-cyan-500/60 shadow-[inset_0_1px_0_rgba(34,211,238,0.12)]'
+                  : 'obsidian-panel hover:border-white/20'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -531,13 +540,13 @@ export function ProtocolsView({
                 {c.name} · {c.transport.toUpperCase()}/{c.listenPort} · rev #{c.configRevision}
               </div>
 
-              <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
+              <div className="mt-3 pt-3 border-t border-white/[0.07] flex items-center justify-between text-xs">
                 <span className="font-mono text-slate-500 truncate">{c.subnet}</span>
                 <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
                     onClick={() => onToggleContainer(c)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-200 transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#070A10] border border-white/10 hover:border-white/20 text-slate-200 transition-colors"
                   >
                     <Power className="w-3 h-3" />
                     <span>{c.status === 'running' ? t.stop : t.start}</span>
@@ -563,17 +572,36 @@ export function ProtocolsView({
       {active && (
         <form
           onSubmit={handleSave}
-          className="bg-[#121A2B] border border-slate-800/80 rounded-xl p-6 space-y-6"
+          className="obsidian-panel rounded-xl p-6 space-y-6"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
-            <div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/[0.07]">
+            <div className="min-w-0">
               <div className="flex items-center gap-2 text-xs text-cyan-400 font-mono">
-                <Shield className="w-3.5 h-3.5" />
-                <span>{active.image}</span>
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{active.image}</span>
               </div>
               <h2 className="font-display text-lg font-semibold text-white mt-1">
                 {protocolLabel(active.type)} · {active.name}
               </h2>
+              {active.publicKey && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
+                  <span className="truncate max-w-xs sm:max-w-md">
+                    PublicKey: <span className="text-slate-300">{active.publicKey}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(active.publicKey);
+                      setCopiedPubKey(true);
+                      setTimeout(() => setCopiedPubKey(false), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300 transition-colors shrink-0"
+                  >
+                    {copiedPubKey ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedPubKey ? translations[lang].share.copied : translations[lang].share.copy}</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -959,17 +987,24 @@ export function ProtocolsView({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
                     <div>
                       <label className="block text-[11px] font-mono text-slate-400 mb-1">
-                        ContentPaddingAddition (0–65535 B)
+                        {lang === 'ru'
+                          ? 'ContentPaddingAddition (0–65535 или min-max)'
+                          : 'ContentPaddingAddition (0–65535 or min-max)'}
                       </label>
                       <input
-                        type="number"
-                        min={0}
-                        max={65535}
+                        type="text"
                         value={awg.contentPaddingAddition ?? 0}
-                        onChange={(e) =>
-                          setAwg({ ...awg, contentPaddingAddition: Number(e.target.value) })
-                        }
-                        className="w-full px-3 py-2 rounded-lg bg-[#090D16] border border-slate-800 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-cyan-500"
+                        placeholder="0 или 16-32"
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const trimmed = raw.trim();
+                          if (/^\d+$/.test(trimmed)) {
+                            setAwg({ ...awg, contentPaddingAddition: Number(trimmed) });
+                          } else {
+                            setAwg({ ...awg, contentPaddingAddition: raw });
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-lg bg-[#070A10] border border-white/10 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-cyan-400"
                       />
                     </div>
 
@@ -1126,8 +1161,8 @@ export function ProtocolsView({
           </div>
 
           {/* Live Docker Runtime & Logs Inspection */}
-          <div className="rounded-xl bg-[#090D16] border border-slate-800 overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="rounded-xl obsidian-subpanel overflow-hidden">
+            <div className="px-4 py-3 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3 text-xs">
                 <span className="inline-flex items-center gap-2 font-medium text-slate-200">
                   <Terminal className="w-3.5 h-3.5 text-cyan-400" />
@@ -1136,43 +1171,60 @@ export function ProtocolsView({
                   </span>
                 </span>
                 {runtimeStatus && (
-                  <span className="inline-flex items-center gap-3 font-mono tabular-nums text-[11px] text-slate-400">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          runtimeStatus.dockerRunning
-                            ? 'bg-emerald-400'
-                            : runtimeStatus.runtimeMode === 'sandbox'
-                              ? 'bg-slate-500'
-                              : 'bg-amber-400'
-                        }`}
-                      />
-                      <span className={runtimeStatus.dockerRunning ? 'text-emerald-300' : 'text-slate-400'}>
-                        {runtimeStatus.dockerRunning
-                          ? 'Running'
-                          : runtimeStatus.runtimeMode === 'sandbox'
-                            ? 'Sandbox'
-                            : runtimeStatus.dockerExists
-                              ? 'Stopped'
-                              : 'Not created'}
-                      </span>
+                  <span className="inline-flex flex-wrap items-center gap-2.5 font-mono tabular-nums text-[11px] text-slate-400">
+                    <span className={runtimeStatus.dockerRunning ? 'text-emerald-300' : 'text-slate-400'}>
+                      {runtimeStatus.dockerRunning
+                        ? 'Running'
+                        : runtimeStatus.runtimeMode === 'sandbox'
+                          ? 'Sandbox'
+                          : runtimeStatus.dockerExists
+                            ? 'Stopped'
+                            : 'Not created'}
                     </span>
+                    <span aria-hidden="true">·</span>
+                    <span>UDP/{runtimeStatus.boundUdpPort ?? active.listenPort}</span>
+                    <span aria-hidden="true">·</span>
                     <span>
-                      UDP/{runtimeStatus.boundUdpPort ?? active.listenPort}
+                      Peers: {runtimeStatus.loadedPeersCount} · Handshakes:{' '}
+                      {runtimeStatus.activeHandshakesCount}
                     </span>
-                    <span>
-                      Peers: {runtimeStatus.loadedPeersCount} · Handshakes: {runtimeStatus.activeHandshakesCount}
-                    </span>
+                    {(runtimeStatus.unmatchedPeersCount ?? 0) > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-amber-300 font-semibold">
+                          {lang === 'ru'
+                            ? `Рассинхрон пиров: ${runtimeStatus.unmatchedPeersCount}`
+                            : `Unmatched peers: ${runtimeStatus.unmatchedPeersCount}`}
+                        </span>
+                      </>
+                    )}
                   </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setReconciling(true);
+                    try {
+                      const updated = await onReconcileContainer(active.id);
+                      if (updated) setRuntimeStatus(updated);
+                    } finally {
+                      setReconciling(false);
+                    }
+                  }}
+                  disabled={reconciling || loadingRuntime}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-xs font-medium text-cyan-200 transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Wrench className={`w-3 h-3 ${reconciling ? 'animate-spin' : ''}`} />
+                  <span>{lang === 'ru' ? 'Согласовать wg0' : 'Reconcile wg0'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void fetchRuntimeStatus(active.id)}
                   disabled={loadingRuntime}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition-colors disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingRuntime ? 'animate-spin' : ''}`} />
                   <span>{lang === 'ru' ? 'Обновить' : 'Refresh'}</span>
@@ -1180,7 +1232,7 @@ export function ProtocolsView({
                 <button
                   type="button"
                   onClick={() => setShowRuntimeLogs((prev) => !prev)}
-                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 transition-colors"
+                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 transition-colors whitespace-nowrap"
                 >
                   {showRuntimeLogs
                     ? lang === 'ru'

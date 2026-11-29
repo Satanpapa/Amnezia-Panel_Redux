@@ -367,7 +367,7 @@ export function NetworkGeoMap({
   };
 
   return (
-    <div className="bg-[#121A2B] border border-slate-800/80 rounded-xl p-5 space-y-4">
+    <div className="obsidian-panel rounded-xl p-5 space-y-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-300 tabular-nums">
@@ -384,7 +384,7 @@ export function NetworkGeoMap({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex p-1 bg-[#090D16] border border-slate-800 rounded-lg gap-1">
+          <div className="inline-flex p-1 obsidian-subpanel rounded-lg gap-1">
             <button
               type="button"
               onClick={() => setFilterMode('all')}
@@ -410,7 +410,7 @@ export function NetworkGeoMap({
               type="button"
               onClick={onTestSubPoll}
               disabled={testingSub}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-cyan-200 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#070A10] hover:bg-slate-800 border border-white/10 text-xs font-medium text-cyan-200 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Radio className={`w-3.5 h-3.5 ${testingSub ? 'animate-spin' : ''}`} />
               <span>{t.geoPingSub}</span>
@@ -421,7 +421,7 @@ export function NetworkGeoMap({
             <button
               type="button"
               onClick={handleResetZoom}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#070A10] hover:bg-slate-800 border border-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{t.geoResetZoom}</span>
@@ -432,7 +432,7 @@ export function NetworkGeoMap({
             type="button"
             onClick={onClearOrigins}
             disabled={clearing || origins.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 hover:text-white transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#070A10] hover:bg-slate-800 border border-white/10 text-xs font-medium text-slate-300 hover:text-white transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>{t.geoClearLog}</span>
@@ -441,7 +441,7 @@ export function NetworkGeoMap({
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-stretch">
-        <div className="xl:col-span-2 rounded-xl bg-[#090D16] border border-slate-800 overflow-hidden flex flex-col justify-between">
+        <div className="xl:col-span-2 rounded-xl obsidian-subpanel overflow-hidden flex flex-col justify-between">
           <svg
             ref={svgRef}
             viewBox="0 0 920 430"
@@ -449,7 +449,7 @@ export function NetworkGeoMap({
             role="img"
             aria-label={t.geoTitle}
           />
-          <div className="px-4 py-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+          <div className="px-4 py-2.5 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
             <div className="flex flex-wrap items-center gap-4">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full border border-cyan-400 bg-cyan-400/30 inline-block" />
@@ -472,8 +472,8 @@ export function NetworkGeoMap({
           </div>
         </div>
 
-        <div className="rounded-xl bg-[#090D16] border border-slate-800 p-4 flex flex-col">
-          <div className="text-xs font-medium text-slate-400 pb-3 border-b border-slate-800/80">
+        <div className="rounded-xl obsidian-subpanel p-4 flex flex-col">
+          <div className="text-xs font-medium text-slate-400 pb-3 border-b border-white/[0.07]">
             {t.geoSelectedOrigin}
           </div>
 

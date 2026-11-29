@@ -97,6 +97,24 @@ export function hasConfiguredMasterKey(dataDir?: string): boolean {
   return fs.existsSync(keyFile);
 }
 
+export function computeMasterKeyFingerprint(masterKey: Buffer): string {
+  return crypto.createHash('sha256').update(masterKey).digest('hex').slice(0, 12).toUpperCase();
+}
+
+export function writeRotatedMasterKeyFile(newHexKey: string, dataDir?: string): void {
+  if (!/^[0-9a-fA-F]{64}$/.test(newHexKey)) {
+    throw new Error('Master key must be exactly 64 hexadecimal characters.');
+  }
+  const baseDir = dataDir || path.resolve(process.cwd(), process.env.PANEL_DATA_DIR || 'data');
+  if (!fs.existsSync(baseDir)) {
+    fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+  }
+  const keyFile = path.join(baseDir, '.master.key');
+  const tmp = `${keyFile}.tmp`;
+  fs.writeFileSync(tmp, `${newHexKey.toLowerCase()}\n`, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, keyFile);
+}
+
 export function encryptBackupArchive(plaintextJson: string, passphrase: string): string {
   const cleanPass = passphrase.trim();
   if (cleanPass.length < 6) {
@@ -201,14 +219,20 @@ function getSessionSecret(): string {
   return process.env.PANEL_SESSION_SECRET?.trim() || EPHEMERAL_SESSION_SECRET;
 }
 
-export function signSessionToken(username: string): string {
+export function signSessionToken(username: string, sessionVersion = 1): string {
   const exp = Date.now() + 24 * 60 * 60 * 1000;
-  const payload = Buffer.from(JSON.stringify({ u: username, exp }), 'utf8').toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ u: username, exp, v: sessionVersion }),
+    'utf8',
+  ).toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-export function verifySessionToken(token: string): { username: string } | null {
+export function verifySessionToken(
+  token: string,
+  expectedSessionVersion?: number,
+): { username: string; sessionVersion: number } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -222,11 +246,16 @@ export function verifySessionToken(token: string): { username: string } | null {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       u?: string;
       exp?: number;
+      v?: number;
     };
+    const tokenVersion = typeof parsed.v === 'number' ? parsed.v : 1;
     if (!parsed.u || !parsed.exp || Date.now() > parsed.exp) {
       return null;
     }
-    return { username: parsed.u };
+    if (expectedSessionVersion !== undefined && tokenVersion !== expectedSessionVersion) {
+      return null;
+    }
+    return { username: parsed.u, sessionVersion: tokenVersion };
   } catch {
     return null;
   }
@@ -250,9 +279,41 @@ function parseHeaderRange(val: string): [number, number] | null {
 function isSafeCpsSignature(val: string): boolean {
   if (!val) return true;
   if (val.length > 512) return false;
-  // Allow only AmneziaWG CPS tag syntax: <b 0x...>, <r N>, <t>, <rc N>, <rd N>, <c>
-  const stripped = val.replace(/<(?:b 0x[0-9a-fA-F]+|r \d+|rc \d+|rd \d+|t|c)>/g, '').trim();
-  return stripped.length === 0;
+  if (/[\r\n]/.test(val)) return false;
+  // Allow only AmneziaWG CPS tag syntax with positive sizes for r/rc/rd:
+  // <b 0x...>, <r N>, <rc N>, <rd N>, <t>, <c>
+  const tagRegex = /<(?:b 0x([0-9a-fA-F]+)|r (\d+)|rc (\d+)|rd (\d+)|t|c)>/g;
+  let match: RegExpExecArray | null;
+  let covered = '';
+  while ((match = tagRegex.exec(val)) !== null) {
+    if (match[1] !== undefined && (match[1].length % 2 !== 0 || match[1].length === 0)) {
+      return false;
+    }
+    const countStr = match[2] ?? match[3] ?? match[4];
+    if (countStr !== undefined && Number(countStr) < 1) {
+      return false;
+    }
+    covered += match[0];
+  }
+  return covered.length === val.trim().length;
+}
+
+function isValidContentPaddingAddition(val: number | string | undefined): boolean {
+  if (val === undefined || val === '') return true;
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val >= 0 && val <= 65535;
+  }
+  const trimmed = String(val).trim();
+  if (!trimmed) return true;
+  if (/^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    return n >= 0 && n <= 65535;
+  }
+  const rangeMatch = /^(\d+)-(\d+)$/.exec(trimmed);
+  if (!rangeMatch) return false;
+  const min = Number(rangeMatch[1]);
+  const max = Number(rangeMatch[2]);
+  return min >= 0 && max <= 65535 && min <= max;
 }
 
 export function validateAwgParams(params: AwgParams): string | null {
@@ -272,11 +333,8 @@ export function validateAwgParams(params: AwgParams): string | null {
   if (params.S4 < 0 || params.S4 > 32) {
     return 'S4 transport padding must be between 0 and 32 bytes.';
   }
-  if (
-    params.contentPaddingAddition !== undefined &&
-    (params.contentPaddingAddition < 0 || params.contentPaddingAddition > 65535)
-  ) {
-    return 'ContentPaddingAddition must be between 0 and 65535 bytes.';
+  if (!isValidContentPaddingAddition(params.contentPaddingAddition)) {
+    return 'ContentPaddingAddition must be 0..65535 or a valid min-max range.';
   }
   const headers = [params.H1, params.H2, params.H3, params.H4];
   const parsedRanges: Array<[number, number]> = [];
@@ -397,7 +455,11 @@ export function buildWgConfText(
     if (p.I4) lines.push(`I4 = ${p.I4}`);
     if (p.I5) lines.push(`I5 = ${p.I5}`);
     if (p.protocolVersion === '3.x') {
-      if (p.contentPaddingAddition && p.contentPaddingAddition > 0) {
+      if (
+        p.contentPaddingAddition !== undefined &&
+        String(p.contentPaddingAddition).trim() !== '' &&
+        String(p.contentPaddingAddition).trim() !== '0'
+      ) {
         lines.push(`ContentPaddingAddition = ${p.contentPaddingAddition}`);
       }
       if (p.randomTrailers) lines.push('RandomTrailers = true');
