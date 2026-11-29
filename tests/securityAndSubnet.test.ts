@@ -225,3 +225,35 @@ test('database recovery fails closed instead of replacing existing state with se
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('live Docker first boot starts with no demo containers or client peers', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amnezia-panel-live-seed-test-'));
+
+  try {
+    const child = spawnSync(
+      process.execPath,
+      [
+        '--experimental-strip-types',
+        '--input-type=module',
+        '-e',
+        "import { loadDatabase } from './src/server/store.ts'; const db = loadDatabase('docker'); console.log(JSON.stringify({ containers: db.containers.length, clients: db.clients.length, runtimeMode: db.settings.runtimeMode }));",
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { ...process.env, PANEL_DATA_DIR: tempRoot, WIREGUARD_MASTER_KEY: '' },
+      },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout.trim()), {
+      containers: 0,
+      clients: 0,
+      runtimeMode: 'docker',
+    });
+    const persisted = JSON.parse(fs.readFileSync(path.join(tempRoot, 'amnezia-panel.db.json'), 'utf8'));
+    assert.deepEqual(persisted.containers, []);
+    assert.deepEqual(persisted.clients, []);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
