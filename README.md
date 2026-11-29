@@ -37,6 +37,28 @@ amnezia-panel
 - **Dynamic Subscription Auto-Update (`/sub/:token`)**: Clients pull updated AWG/WireGuard/OpenVPN configurations and native `vpn://` (`qCompress`) URIs automatically whenever server parameters rotate.
 - **Container Auto-Updater & Bilingual UI**: Track upstream `amneziavpn/*` image digests, switch seamlessly between Russian and English, and share profiles via SVG QR codes.
 
+## Security & Recovery Notes
+
+- The panel encrypts WireGuard/AmneziaWG private keys, preshared keys, Cloak private keys, and AWG 3.x Header Protection Keys before writing the database to disk.
+- Keep **both** the `.env` file (including `WIREGUARD_MASTER_KEY` and `PANEL_SESSION_SECRET`) and the complete `data/` directory in a protected backup. The data directory also contains the fallback `.master.key` when an environment key is not configured.
+- Losing the configured master key makes previously encrypted private keys unrecoverable. Restoring a database without its matching key must stop startup and preserve the original database; do not delete or regenerate the key to "fix" a decryption error.
+- Protect backups as credentials: they contain VPN configuration and account data. Store them offline or in an encrypted backup destination.
+
+## Development Checks
+
+Run the same checks used by CI:
+
+```bash
+npm install --legacy-peer-deps
+npm run lint
+npm test
+npm run build
+cargo test --manifest-path agent-rust/Cargo.toml
+cargo test --manifest-path src/wasm/Cargo.toml
+cargo build --manifest-path src/wasm/Cargo.toml --release --target wasm32-unknown-unknown
+bash -n install.sh scripts/amnezia-panel.sh vpn-node/entrypoint.sh
+```
+
 ## Repository Structure
 
 | Path | Purpose |
