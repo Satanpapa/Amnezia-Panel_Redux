@@ -68,6 +68,25 @@ dotenv.config();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 
+function requireLiveProtocolSupport(
+  res: Response,
+  runtimeMode: 'docker' | 'sandbox',
+  type: ProtocolType,
+): boolean {
+  if (
+    runtimeMode === 'docker' &&
+    type !== 'amnezia-awg' &&
+    type !== 'wireguard'
+  ) {
+    res.status(501).json({
+      error: `${type} is not available in the live Docker runtime yet. Live deployment currently supports AmneziaWG and WireGuard; OpenVPN/Cloak remains preview-only until its server PKI and runtime lifecycle are implemented.`,
+    });
+    return false;
+  }
+  return true;
+}
+
+
 function getOriginFromRequest(req: Request): string {
   // Express only trusts forwarded protocol headers when TRUST_PROXY_HOPS is
   // explicitly configured. Keep Host from the actual request header.
@@ -820,6 +839,7 @@ async function startServer() {
       res.status(400).json({ error: 'Unsupported protocol type.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, type)) return;
 
     const defaults = defaultImageForProtocol(type);
     const port = Number(listenPort) || defaults.port;
@@ -920,6 +940,7 @@ async function startServer() {
       res.status(404).json({ error: 'Container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
 
     const body = req.body as {
       expectedRevision?: number;
@@ -1119,6 +1140,7 @@ async function startServer() {
       res.status(404).json({ error: 'Container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
     const nextStatus: 'running' | 'stopped' = container.status === 'running' ? 'stopped' : 'running';
     try {
       await toggleHostContainer(container, nextStatus, db.clients);
@@ -1169,6 +1191,7 @@ async function startServer() {
       res.status(404).json({ error: 'Container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
     try {
       const result = await pullAndRecreateAmneziaContainer(container);
       container.installedDigest = container.latestDigest || result.newDigest;
@@ -1225,6 +1248,7 @@ async function startServer() {
       res.status(404).json({ error: 'Selected protocol container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
 
     const assignedIp = allocateNextIp(db, container);
     const keys = generateX25519KeyPair();
@@ -1290,6 +1314,7 @@ async function startServer() {
       res.status(404).json({ error: 'Selected protocol container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
 
     const created: VpnClient[] = [];
     const expiresAt =
@@ -1358,6 +1383,12 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const clientContainer = db.containers.find((c) => c.id === client.containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
+    const clientContainer = db.containers.find((c) => c.id === client.containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
+    const clientContainer = db.containers.find((c) => c.id === client.containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const { name, note, enabled, trafficLimitGb, expiresDays, expiresAt } = req.body as {
       name?: string;
       note?: string;
@@ -1632,6 +1663,8 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const clientContainer = db.containers.find((c) => c.id === db.clients[idx].containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const [removed] = db.clients.splice(idx, 1);
     saveDatabase(db);
     const container = db.containers.find((c) => c.id === removed.containerId);
