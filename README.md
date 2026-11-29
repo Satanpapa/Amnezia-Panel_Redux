@@ -26,7 +26,7 @@ amnezia-panel
 
 - **Live AmneziaWG & WireGuard Docker Runtime (`vpn-node`)**: Built-in userspace `amneziawg-go` + `awg` runtime (`amnezia-vpn-node`) with live handshake sync, `ip_forward` host preflight checks, live container log tailing, and `syncconf` peer hot-reloading.
 - **AmneziaWG 1.5 / 2.0 / 3.x Obfuscation Studio**: Tune `Jc`, `Jmin`, `Jmax`, `S1–S4`, non-overlapping `H1–H4` magic headers, `I1–I5` CPS signatures, and AWG 3.1 padding/trailer protections (`ContentPaddingAddition`, `RandomTrailers`, `DisableCookies`, `HeaderProtectionKey`) with live wire visualization and `.conf` preview.
-- **At-Rest Key Encryption (`ENC1` / `HPK1`) & Portable Backups (`AMB1`)**: All server/client private keys and header-protection keys are encrypted at rest with AES-256-GCM; export and restore portable passphrase-encrypted `.amzbak` archives across VPS nodes from Settings or via `amnezia-panel backup`.
+- **Encrypted Database Secrets (`ENC1` / `HPK1`) & Portable Backups (`AMB1`)**: Secret fields persisted in the panel database are encrypted with AES-256-GCM; export and restore portable passphrase-encrypted `.amzbak` archives across VPS nodes from Settings or via `amnezia-panel backup`.
 - **Batch Peer Provisioning, Quotas & Live Expiry**: Provision `1–20` peers at once with sequential subnet allocation, enforce per-peer expiry deadlines & monthly GB traffic quotas (evaluated in Rust/WASM), copy all subscription URLs in one click, and manage inline peer edits without regenerating keys.
 - **Rust Sidecar Agent & WebAssembly Offload**:
   - `agent-rust`: Native Rust sidecar for host CPU/RAM telemetry, live TCP probes, and DPI Watchdog auto-healing.
@@ -49,6 +49,7 @@ amnezia-panel
 - Keep **both** the `.env` file (including `WIREGUARD_MASTER_KEY` and `PANEL_SESSION_SECRET`) and the complete `data/` directory in a protected backup. The data directory also contains the fallback `.master.key` when an environment key is not configured.
 - Losing the configured master key makes previously encrypted private keys unrecoverable. Restoring a database without its matching key must stop startup and preserve the original database; do not delete or regenerate the key to "fix" a decryption error.
 - Protect backups as credentials: they contain VPN configuration and account data. Store them offline or in an encrypted backup destination.
+- **Runtime-config limitation:** the live WG/AWG daemon also needs a plaintext `data/vpn-configs/<id>/wg0.conf` containing the server private key and peer preshared keys. The panel enforces `0600` on this file and `0700` on its directory, but this runtime file is not covered by database AES-GCM encryption. Use full-disk encryption and restrict host-root access; moving these generated files to volatile host storage is tracked in issue #2.
 
 ## Development Checks
 
