@@ -19,7 +19,7 @@ RUN apk add --no-cache docker-cli openssl bash
 COPY --from=rust-builder /build/agent-rust/target/release/amnezia-agent /usr/local/bin/amnezia-agent
 RUN chmod +x /usr/local/bin/amnezia-agent
 
-COPY package.json ./
+COPY package.json package-lock.json* ./
 RUN npm install --legacy-peer-deps
 
 COPY . .
