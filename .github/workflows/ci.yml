@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node.js checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+      - name: Type-check
+        run: npm run lint
+      - name: Run tests
+        run: npm test
+      - name: Build frontend
+        run: npm run build
+
+  rust:
+    name: Rust and WebAssembly checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Check formatting
+        run: |
+          cargo fmt --manifest-path agent-rust/Cargo.toml -- --check
+          cargo fmt --manifest-path src/wasm/Cargo.toml -- --check
+      - name: Test native agent
+        run: cargo test --manifest-path agent-rust/Cargo.toml
+      - name: Test WASM engine on host
+        run: cargo test --manifest-path src/wasm/Cargo.toml
+      - name: Build WebAssembly module
+        run: cargo build --manifest-path src/wasm/Cargo.toml --release --target wasm32-unknown-unknown
+
+  shell:
+    name: Installer syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate shell scripts
+        run: |
+          bash -n install.sh
+          bash -n scripts/amnezia-panel.sh
+          bash -n vpn-node/entrypoint.sh
+
+  docker:
+    name: Production container build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production image
+        run: docker build --tag amnezia-panel-redux:ci .

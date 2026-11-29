@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { getLiveRuntimeUnsupportedMessage } from '../src/server/protocolSupport.ts';
 import {
   decryptBackupArchive,
   decryptSecretAtRest,
@@ -8,6 +13,7 @@ import {
   encryptSecretAtRest,
   isEncryptedEnvelope,
   randomizeAwgParams,
+  resolveMasterKey,
   validateAwgParams,
   validateHpkConstraints,
 } from '../src/server/crypto.ts';
@@ -136,4 +142,133 @@ test('AMB1 encrypted backup archive roundtrip, wrong passphrase, and tamper reje
   const flipped = parts[4].slice(0, -2) + (parts[4].endsWith('AA') ? 'BB' : 'AA');
   parts[4] = flipped;
   assert.throws(() => decryptBackupArchive(parts.join(':'), 'SuperSecretPassphrase!123'));
+});
+
+test('master key is persisted securely and a malformed key is never silently replaced', () => {
+  const previousMasterKey = process.env.WIREGUARD_MASTER_KEY;
+  delete process.env.WIREGUARD_MASTER_KEY;
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amnezia-panel-key-test-'));
+  const validDir = path.join(tempRoot, 'valid');
+  const invalidDir = path.join(tempRoot, 'invalid');
+
+  try {
+    const first = resolveMasterKey(validDir);
+    const second = resolveMasterKey(validDir);
+    assert.equal(first.source, 'keyfile');
+    assert.deepEqual(second.key, first.key);
+
+    const keyPath = path.join(validDir, '.master.key');
+    assert.match(fs.readFileSync(keyPath, 'utf8').trim(), /^[0-9a-f]{64}$/i);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(keyPath).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(validDir).mode & 0o777, 0o700);
+    }
+
+    fs.mkdirSync(invalidDir, { recursive: true });
+    const invalidKeyPath = path.join(invalidDir, '.master.key');
+    fs.writeFileSync(invalidKeyPath, 'not-a-valid-master-key\n', { mode: 0o600 });
+    assert.throws(() => resolveMasterKey(invalidDir), /malformed|safely/i);
+    assert.equal(fs.readFileSync(invalidKeyPath, 'utf8'), 'not-a-valid-master-key\n');
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    if (previousMasterKey === undefined) {
+      delete process.env.WIREGUARD_MASTER_KEY;
+    } else {
+      process.env.WIREGUARD_MASTER_KEY = previousMasterKey;
+    }
+  }
+});
+
+test('database recovery fails closed instead of replacing existing state with seed data', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amnezia-panel-db-test-'));
+  const runStoreLoad = (dataDir: string) => spawnSync(
+    process.execPath,
+    [
+      '--experimental-strip-types',
+      '--input-type=module',
+      '-e',
+      "import { loadDatabase } from './src/server/store.ts'; try { loadDatabase('sandbox'); process.exit(0); } catch (error) { console.error(error.message); process.exit(23); }",
+    ],
+    {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: { ...process.env, PANEL_DATA_DIR: dataDir, WIREGUARD_MASTER_KEY: '' },
+    },
+  );
+
+  try {
+    const corruptDir = path.join(tempRoot, 'corrupt');
+    fs.mkdirSync(corruptDir, { recursive: true });
+    const corruptDb = path.join(corruptDir, 'amnezia-panel.db.json');
+    const corruptContents = '{"keep":"this exact file"} not-json';
+    fs.writeFileSync(corruptDb, corruptContents);
+    const corruptRun = runStoreLoad(corruptDir);
+    assert.equal(corruptRun.status, 23, corruptRun.stderr);
+    assert.equal(fs.readFileSync(corruptDb, 'utf8'), corruptContents);
+    assert.equal(fs.existsSync(path.join(corruptDir, '.master.key')), false);
+
+    const lockedDir = path.join(tempRoot, 'locked');
+    fs.mkdirSync(lockedDir, { recursive: true });
+    const lockedDb = path.join(lockedDir, 'amnezia-panel.db.json');
+    const encryptedState = JSON.stringify({
+      auth: { username: 'admin', passwordHash: null, passwordSalt: null, claimedAt: null },
+      settings: {},
+      containers: [{ privateKey: 'ENC1:missing-key' }],
+      clients: [],
+    });
+    fs.writeFileSync(lockedDb, encryptedState);
+    const lockedRun = runStoreLoad(lockedDir);
+    assert.equal(lockedRun.status, 23, lockedRun.stderr);
+    assert.match(lockedRun.stderr, /original master key|both missing/i);
+    assert.equal(fs.readFileSync(lockedDb, 'utf8'), encryptedState);
+    assert.equal(fs.existsSync(path.join(lockedDir, '.master.key')), false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('live Docker first boot starts with no demo containers or client peers', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amnezia-panel-live-seed-test-'));
+
+  try {
+    const child = spawnSync(
+      process.execPath,
+      [
+        '--experimental-strip-types',
+        '--input-type=module',
+        '-e',
+        "import { loadDatabase } from './src/server/store.ts'; const db = loadDatabase('docker'); console.log(JSON.stringify({ containers: db.containers.length, clients: db.clients.length, runtimeMode: db.settings.runtimeMode }));",
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { ...process.env, PANEL_DATA_DIR: tempRoot, WIREGUARD_MASTER_KEY: '' },
+      },
+    );
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout.trim()), {
+      containers: 0,
+      clients: 0,
+      runtimeMode: 'docker',
+    });
+    const persisted = JSON.parse(fs.readFileSync(path.join(tempRoot, 'amnezia-panel.db.json'), 'utf8'));
+    assert.deepEqual(persisted.containers, []);
+    assert.deepEqual(persisted.clients, []);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('live runtime capability guard allows WG/AWG and rejects preview-only protocols', () => {
+  assert.equal(getLiveRuntimeUnsupportedMessage('docker', 'amnezia-awg'), null);
+  assert.equal(getLiveRuntimeUnsupportedMessage('docker', 'wireguard'), null);
+  assert.equal(getLiveRuntimeUnsupportedMessage('sandbox', 'openvpn'), null);
+  assert.match(
+    getLiveRuntimeUnsupportedMessage('docker', 'openvpn') || '',
+    /HTTP|OpenVPN|server PKI/i,
+  );
+  assert.match(
+    getLiveRuntimeUnsupportedMessage('docker', 'openvpn-cloak') || '',
+    /Cloak|OpenVPN|runtime/i,
+  );
 });

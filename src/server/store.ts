@@ -15,6 +15,7 @@ import {
   generateSubscriptionToken,
   generateX25519KeyPair,
   hashPassword,
+  hasConfiguredMasterKey,
   isEncryptedEnvelope,
   resolveMasterKey,
 } from './crypto.ts';
@@ -82,12 +83,14 @@ export function areKeysEncryptedAtRest(): boolean {
     if (!fs.existsSync(DB_FILE)) return false;
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as PanelDatabase;
-    const allContainersEncrypted = parsed.containers.every(
-      (c) => !c.privateKey || isEncryptedEnvelope(c.privateKey, 'ENC1'),
+    const allContainersEncrypted = parsed.containers.every((c) =>
+      (!c.privateKey || isEncryptedEnvelope(c.privateKey, 'ENC1')) &&
+      (!c.awgHeaderProtectionKey || isEncryptedEnvelope(c.awgHeaderProtectionKey, 'HPK1')) &&
+      (!c.openVpnParams?.cloakPrivateKey || isEncryptedEnvelope(c.openVpnParams.cloakPrivateKey, 'ENC1')),
     );
-    const allClientsEncrypted = parsed.clients.every(
-      (c) => (!c.privateKey || isEncryptedEnvelope(c.privateKey, 'ENC1')) &&
-        (!c.presharedKey || isEncryptedEnvelope(c.presharedKey, 'ENC1')),
+    const allClientsEncrypted = parsed.clients.every((c) =>
+      (!c.privateKey || isEncryptedEnvelope(c.privateKey, 'ENC1')) &&
+      (!c.presharedKey || isEncryptedEnvelope(c.presharedKey, 'ENC1')),
     );
     return allContainersEncrypted && allClientsEncrypted;
   } catch {
@@ -341,67 +344,100 @@ export function loadDatabase(runtimeMode: 'docker' | 'sandbox' = 'sandbox'): Pan
     return memoryDb;
   }
 
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(DATA_DIR, 0o700);
   }
 
   if (fs.existsSync(DB_FILE)) {
+    // Existing state must never be replaced by a demo seed on parse/decryption
+    // errors. A wrong/missing master key is an operator-recovery event, not a
+    // reason to overwrite users, peer keys, quotas, or subscriptions.
+    let parsed: PanelDatabase;
     try {
-      const raw = fs.readFileSync(DB_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as PanelDatabase;
-      parsed.settings.runtimeMode = runtimeMode;
-      const envHost = process.env.PANEL_PUBLIC_HOST?.trim();
-      if (envHost && (!parsed.settings.publicHost || parsed.settings.publicHost === 'vpn.example-vps.net')) {
-        parsed.settings.publicHost = envHost;
-      }
-      if (parsed.settings.dpiWatchdogEnabled === undefined) {
-        parsed.settings.dpiWatchdogEnabled = true;
-      }
-      if (parsed.settings.autoDisableOnQuota === undefined) {
-        parsed.settings.autoDisableOnQuota = true;
-      }
-      if (parsed.settings.defaultMonthlyLimitGb === undefined) {
-        parsed.settings.defaultMonthlyLimitGb = null;
-      }
-      if (parsed.settings.quotaWarnPct === undefined) {
-        parsed.settings.quotaWarnPct = 80;
-      }
-      if (parsed.settings.quotaResetDay === undefined) {
-        parsed.settings.quotaResetDay = 1;
-      }
-      if (!parsed.settings.lastQuotaResetMonth) {
-        parsed.settings.lastQuotaResetMonth = new Date().toISOString().slice(0, 7);
-      }
-      if (parsed.settings.quotaWebhookUrl === undefined) {
-        parsed.settings.quotaWebhookUrl = '';
-      }
-      if (!Array.isArray(parsed.quotaNotifications)) {
-        parsed.quotaNotifications = [];
-      }
-      if (!Array.isArray(parsed.geoOrigins)) {
-        parsed.geoOrigins = [];
-      }
-      for (const c of parsed.containers) {
-        if (!c.allowedIps) c.allowedIps = '0.0.0.0/0, ::/0';
-        if (!c.splitTunnelMode) c.splitTunnelMode = 'all';
-        if (!c.dnsPreset) c.dnsPreset = 'cloudflare';
-        if (c.persistentKeepalive === undefined) c.persistentKeepalive = 25;
-        if (c.ipv6Enabled === undefined) c.ipv6Enabled = true;
-      }
-      memoryDb = parsed;
-      const { key: masterKey } = resolveMasterKey(DATA_DIR);
-      const { needsMigration } = decryptLoadedDatabase(memoryDb, masterKey);
-      if (needsMigration) {
-        saveDatabase(memoryDb);
-      }
-      return memoryDb;
-    } catch {
-      // Fallback to clean seed if file was corrupted
+      parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as PanelDatabase;
+    } catch (error) {
+      throw new Error(
+        `Unable to read ${DB_FILE}; the original database was left untouched. Restore a valid backup before restarting: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
     }
+
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !parsed.settings ||
+      !Array.isArray(parsed.containers) ||
+      !Array.isArray(parsed.clients)
+    ) {
+      throw new Error(`Database at ${DB_FILE} has an invalid structure; refusing to replace it.`);
+    }
+
+    const hasEncryptedSecrets =
+      parsed.containers.some((c) =>
+        (c.privateKey && isEncryptedEnvelope(c.privateKey, 'ENC1')) ||
+        (c.awgHeaderProtectionKey && isEncryptedEnvelope(c.awgHeaderProtectionKey, 'HPK1')) ||
+        (c.openVpnParams?.cloakPrivateKey && isEncryptedEnvelope(c.openVpnParams.cloakPrivateKey, 'ENC1')),
+      ) ||
+      parsed.clients.some((c) =>
+        (c.privateKey && isEncryptedEnvelope(c.privateKey, 'ENC1')) ||
+        (c.presharedKey && isEncryptedEnvelope(c.presharedKey, 'ENC1')),
+      );
+
+    if (hasEncryptedSecrets && !hasConfiguredMasterKey(DATA_DIR)) {
+      throw new Error(
+        'Encrypted VPN keys exist, but WIREGUARD_MASTER_KEY and data/.master.key are both missing. Restore the original master key; the database was not modified.',
+      );
+    }
+
+    parsed.settings.runtimeMode = runtimeMode;
+    const envHost = process.env.PANEL_PUBLIC_HOST?.trim();
+    if (envHost && (!parsed.settings.publicHost || parsed.settings.publicHost === 'vpn.example-vps.net')) {
+      parsed.settings.publicHost = envHost;
+    }
+    if (parsed.settings.dpiWatchdogEnabled === undefined) parsed.settings.dpiWatchdogEnabled = true;
+    if (parsed.settings.autoDisableOnQuota === undefined) parsed.settings.autoDisableOnQuota = true;
+    if (parsed.settings.defaultMonthlyLimitGb === undefined) parsed.settings.defaultMonthlyLimitGb = null;
+    if (parsed.settings.quotaWarnPct === undefined) parsed.settings.quotaWarnPct = 80;
+    if (parsed.settings.quotaResetDay === undefined) parsed.settings.quotaResetDay = 1;
+    if (!parsed.settings.lastQuotaResetMonth) {
+      parsed.settings.lastQuotaResetMonth = new Date().toISOString().slice(0, 7);
+    }
+    if (parsed.settings.quotaWebhookUrl === undefined) parsed.settings.quotaWebhookUrl = '';
+    if (!Array.isArray(parsed.updateHistory)) parsed.updateHistory = [];
+    if (!Array.isArray(parsed.quotaNotifications)) parsed.quotaNotifications = [];
+    if (!Array.isArray(parsed.geoOrigins)) parsed.geoOrigins = [];
+    if (!Array.isArray(parsed.trafficSeries)) parsed.trafficSeries = [];
+
+    for (const c of parsed.containers) {
+      if (!c.allowedIps) c.allowedIps = '0.0.0.0/0, ::/0';
+      if (!c.splitTunnelMode) c.splitTunnelMode = 'all';
+      if (!c.dnsPreset) c.dnsPreset = 'cloudflare';
+      if (c.persistentKeepalive === undefined) c.persistentKeepalive = 25;
+      if (c.ipv6Enabled === undefined) c.ipv6Enabled = true;
+    }
+
+    const { key: masterKey } = resolveMasterKey(DATA_DIR);
+    const { needsMigration } = decryptLoadedDatabase(parsed, masterKey);
+    memoryDb = parsed;
+    if (needsMigration) saveDatabase(memoryDb);
+    return memoryDb;
   }
 
   const seeded = createSeedDatabase();
   seeded.settings.runtimeMode = runtimeMode;
+
+  // A live VPS must never publish demo VPN peers or start demo tunnels on first
+  // boot. Sample containers/clients are useful only in the isolated sandbox UI.
+  if (runtimeMode === 'docker') {
+    seeded.containers = [];
+    seeded.clients = [];
+    seeded.updateHistory = [];
+    seeded.quotaNotifications = [];
+    seeded.geoOrigins = [];
+    seeded.trafficSeries = [];
+  }
+
   memoryDb = seeded;
   saveDatabase(memoryDb);
   return memoryDb;

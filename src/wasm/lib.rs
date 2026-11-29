@@ -411,7 +411,9 @@ pub extern "C" fn sanitize_protocol_config(ptr: *const u8, len: usize) -> i32 {
     let raw_bytes = unsafe { slice::from_raw_parts(ptr, len) };
     let text = match str::from_utf8(raw_bytes) {
         Ok(t) => t,
-        Err(_) => return set_output("{\"valid\":false,\"errors\":[\"Invalid UTF-8\"]}".to_string()),
+        Err(_) => {
+            return set_output("{\"valid\":false,\"errors\":[\"Invalid UTF-8\"]}".to_string())
+        }
     };
 
     let mut port: i64 = 41820;
@@ -637,9 +639,18 @@ pub extern "C" fn evaluate_traffic_quotas(ptr: *const u8, len: usize) -> i32 {
         };
         let name = cols.next().unwrap_or(id);
         let enabled = matches!(cols.next().unwrap_or("0"), "1" | "true");
-        let rx = cols.next().and_then(|v| v.parse::<u128>().ok()).unwrap_or(0);
-        let tx = cols.next().and_then(|v| v.parse::<u128>().ok()).unwrap_or(0);
-        let client_limit_gb = cols.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let rx = cols
+            .next()
+            .and_then(|v| v.parse::<u128>().ok())
+            .unwrap_or(0);
+        let tx = cols
+            .next()
+            .and_then(|v| v.parse::<u128>().ok())
+            .unwrap_or(0);
+        let client_limit_gb = cols
+            .next()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0);
 
         let effective_limit_gb = if client_limit_gb > 0.0 {
             client_limit_gb

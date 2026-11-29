@@ -1,15 +1,16 @@
 {
-  "name": "react-example",
+  "name": "amnezia-panel-redux",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
-    "start": "node server.ts",
+    "start": "node --experimental-strip-types server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/securityAndSubnet.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

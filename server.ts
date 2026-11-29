@@ -53,6 +53,7 @@ import {
   recordRequestGeoMetadata,
   resolveGatewayGeo,
 } from './src/server/geoMetadata.ts';
+import { getLiveRuntimeUnsupportedMessage } from './src/server/protocolSupport.ts';
 import type {
   AwgParams,
   ClientExportBundle,
@@ -68,10 +69,24 @@ dotenv.config();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 
+function requireLiveProtocolSupport(
+  res: Response,
+  runtimeMode: 'docker' | 'sandbox',
+  type: ProtocolType,
+): boolean {
+  const error = getLiveRuntimeUnsupportedMessage(runtimeMode, type);
+  if (!error) return true;
+  res.status(501).json({ error });
+  return false;
+}
+
+
+
 function getOriginFromRequest(req: Request): string {
-  const protoHeader = req.headers['x-forwarded-proto'];
-  const proto = typeof protoHeader === 'string' ? protoHeader.split(',')[0].trim() : req.protocol || 'http';
-  const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
+  // Express only trusts forwarded protocol headers when TRUST_PROXY_HOPS is
+  // explicitly configured. Keep Host from the actual request header.
+  const proto = req.protocol || 'http';
+  const host = req.get('host') || `localhost:${PORT}`;
   return `${proto}://${host}`;
 }
 
@@ -433,7 +448,12 @@ async function startServer() {
   }, 15000);
 
   const app = express();
-  app.set('trust proxy', 1);
+  const configuredProxyHops = process.env.TRUST_PROXY_HOPS?.trim() || '0';
+  const proxyHops = /^\d+$/.test(configuredProxyHops) ? Number(configuredProxyHops) : 0;
+  app.set(
+    'trust proxy',
+    Number.isInteger(proxyHops) && proxyHops >= 0 && proxyHops <= 5 ? proxyHops : false,
+  );
   app.use(express.json({ limit: '4mb' }));
 
   app.use((req, res, next) => {
@@ -503,6 +523,7 @@ async function startServer() {
   const AUTH_WINDOW_MS = 5 * 60 * 1000;
   const AUTH_MAX_ATTEMPTS = 8;
   const failedAuthAttempts = new Map<string, number[]>();
+  const MAX_TRACKED_AUTH_IPS = 10_000;
 
   function getAuthRateLimitRemainingSec(req: Request): number {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
@@ -523,6 +544,10 @@ async function startServer() {
     const now = Date.now();
     const recent = (failedAuthAttempts.get(ip) || []).filter((ts) => now - ts < AUTH_WINDOW_MS);
     recent.push(now);
+    if (!failedAuthAttempts.has(ip) && failedAuthAttempts.size >= MAX_TRACKED_AUTH_IPS) {
+      const oldestIp = failedAuthAttempts.keys().next().value;
+      if (oldestIp) failedAuthAttempts.delete(oldestIp);
+    }
     failedAuthAttempts.set(ip, recent);
   }
 
@@ -809,6 +834,7 @@ async function startServer() {
       res.status(400).json({ error: 'Unsupported protocol type.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, type)) return;
 
     const defaults = defaultImageForProtocol(type);
     const port = Number(listenPort) || defaults.port;
@@ -909,6 +935,7 @@ async function startServer() {
       res.status(404).json({ error: 'Container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
 
     const body = req.body as {
       expectedRevision?: number;
@@ -1108,6 +1135,7 @@ async function startServer() {
       res.status(404).json({ error: 'Container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
     const nextStatus: 'running' | 'stopped' = container.status === 'running' ? 'stopped' : 'running';
     try {
       await toggleHostContainer(container, nextStatus, db.clients);
@@ -1158,6 +1186,7 @@ async function startServer() {
       res.status(404).json({ error: 'Container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
     try {
       const result = await pullAndRecreateAmneziaContainer(container);
       container.installedDigest = container.latestDigest || result.newDigest;
@@ -1214,6 +1243,7 @@ async function startServer() {
       res.status(404).json({ error: 'Selected protocol container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
 
     const assignedIp = allocateNextIp(db, container);
     const keys = generateX25519KeyPair();
@@ -1279,6 +1309,7 @@ async function startServer() {
       res.status(404).json({ error: 'Selected protocol container not found.' });
       return;
     }
+    if (!requireLiveProtocolSupport(res, runtimeMode, container.type)) return;
 
     const created: VpnClient[] = [];
     const expiresAt =
@@ -1347,6 +1378,8 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const clientContainer = db.containers.find((c) => c.id === client.containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const { name, note, enabled, trafficLimitGb, expiresDays, expiresAt } = req.body as {
       name?: string;
       note?: string;
@@ -1426,6 +1459,8 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const clientContainer = db.containers.find((c) => c.id === client.containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const keys = generateX25519KeyPair();
     client.publicKey = keys.publicKey;
     client.privateKey = keys.privateKey;
@@ -1464,6 +1499,8 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const clientContainer = db.containers.find((c) => c.id === client.containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const wasDisabled = !client.enabled;
     client.rxBytes = 0;
     client.txBytes = 0;
@@ -1621,6 +1658,8 @@ async function startServer() {
       res.status(404).json({ error: 'Client not found.' });
       return;
     }
+    const clientContainer = db.containers.find((c) => c.id === db.clients[idx].containerId);
+    if (clientContainer && !requireLiveProtocolSupport(res, runtimeMode, clientContainer.type)) return;
     const [removed] = db.clients.splice(idx, 1);
     saveDatabase(db);
     const container = db.containers.find((c) => c.id === removed.containerId);
